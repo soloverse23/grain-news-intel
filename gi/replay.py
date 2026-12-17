@@ -115,6 +115,7 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     rows["right_option"] = [dec.options[k] for k in y_te]
     rows["confidence"] = pr.max(1)
     rows["correct"] = rows["answer"] == rows["y"]
+    rows["price_answer"] = p0.argmax(1)
     rows["price_only_correct"] = p0.argmax(1) == y_te
     rows["majority_correct"] = y_te == major
     rows["msi"] = D["news_msi_w"].values[cut:]

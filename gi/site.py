@@ -180,13 +180,13 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         figs[f"signal_{inst}"] = _fig(style(fig, "", 320, "weekly news signal"))
     from . import signal as newsig
     w_, pw_ = newsig.weights_at(ws.outcomes)
-    ev = newsig.story_events(d, w_, pw_)
-    sg = ev.groupby("story")
+    sev = newsig.story_events(d, w_, pw_)
+    sg = sev.groupby("story")
     n_st = sg.ngroups
     s_conf = float(sg["confirm"].apply(lambda v: (v != 0).any()).mean())
     s_disp = float((sg["dispute"].sum() > 0).mean())
     s_single = float((sg["story_sources"].max() < 2).mean())
-    story_html = ("<h4>One story, many versions</h4>" + _flow(num(len(ev)), "articles", "group versions", num(n_st), "stories")
+    story_html = ("<h4>One story, many versions</h4>" + _flow(num(len(sev)), "articles", "group versions", num(n_st), "stories")
                   + f"<div class='metrics'><div>Confirmed by a 2nd source<b>{s_conf:.0%}</b></div>"
                     f"<div>Disputed by a later version<b>{s_disp:.0%}</b></div><div>Single source only<b>{s_single:.0%}</b></div></div>")
     story_why = ("Articles on the same commodity and theme, each within 3 days of the previous one (14 days at "
@@ -292,6 +292,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     # 9 ask (precomputed replays)
     decs = {x.key: x for x in load_all()}
     ask = {"items": {}, "prices": {}}
+    five = {}
     for (dk, inst), item in eng["decisions"].items():
         dec = decs.get(dk)
         if dec is None:
@@ -306,6 +307,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
             if "error" in r:
                 continue
         rows = r["rows"]
+        if dk == "five_day":
+            five[inst] = r
         nh = 3 if dec.freq == "W" else 2
         ask["items"][f"{dk}|{inst}"] = {
             "question": dec.question, "inst": inst, "opts": dec.options, "bands": dec.bands(),
@@ -339,6 +342,79 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                          "their outcome was not known yet). It is then frozen and asked at every later date, seeing "
                          "only news and prices up to that date. 'Prices & season' is the same model without news; "
                          "'usual answer' always gives the most common answer while learning.")))
+
+    # 10 result
+    from . import effect
+    R = effect.report(sev, p, insts, five, decs["five_day"].K if "five_day" in decs else 3, st_)
+    ew, ag = R["early"], R["agility_summary"]
+    if len(ew["moves"]):
+        by = ew["by_category"].dropna(subset=["mean_lead_days"]).sort_values("mean_lead_days")
+        fig = go.Figure(go.Bar(x=by["mean_lead_days"], y=by["category"], orientation="h", marker_color=BLUE,
+                               text=[f"{l:.1f} days · {cv:.0%} of moves · {ct:.0%} of alarms true"
+                                     for l, cv, ct in zip(by["mean_lead_days"], by["coverage"], by["came_true"])],
+                               textposition="outside", cliponaxis=False))
+        fig.update_xaxes(range=[0, by["mean_lead_days"].max() * 2.4])
+        figs["lead"] = _fig(style(fig, "", 70 + 34 * len(by), xtitle="average trading days before the market showed the move"))
+        body = (_flow(num(len(ew["moves"])), "big price moves", "was there news first?", f"{ew['coverage']:.0%}",
+                      f"warned · median {ew['median_lead']:.0f} days earlier")
+                + "<h4>1 · How many days earlier does it warn?</h4>"
+                + f"<div class='metrics'><div>Early-warning lead<b>{ew['median_lead']:.0f} trading days</b></div>"
+                  f"<div>Big moves warned<b>{ew['coverage']:.0%}</b></div>"
+                  f"<div>Warned ≥ 3 days ahead<b>{ew['share_lead_ge3']:.0%}</b></div></div>"
+                + "<div class='chart' id='lead'></div>"
+                + _take(f"By theme: {html.escape(str(by.iloc[-1]['category']))} news warned earliest "
+                        f"({by.iloc[-1]['mean_lead_days']:.1f} days on average). Strong stories were followed by a big move "
+                        f"their way {ew['came_true']:.0%} of the time (by chance: {ew['chance']:.0%}).")
+                + "<h4>2 · How much does the market depend on the news?</h4>"
+                + f"<div class='metrics'><div>News pointed the right way<b>{ew['coverage']:.0%}</b></div>"
+                  f"<div>…the wrong way<b>{ew['wrong_way_coverage']:.0%}</b></div>"
+                  f"<div>News share of decision weight<b>{R['news_weight_share']:.0%}</b></div></div>"
+                + _take(f"Right-way news came before {R['dependence_points']:.0f} points more of the big moves than "
+                        f"wrong-way news. News carries on average {R['news_weight_share']:.0%} of the weight in the "
+                        "5-day decision."))
+        if ag:
+            C = R["agility_curve"]
+            fig = go.Figure()
+            fig.add_vrect(x0=-10.5, x1=-0.5, fillcolor="#f2f2f0", line_width=0, layer="below")
+            fig.add_trace(go.Scatter(x=C["day"], y=C["news"], name="with news", line=dict(color=BLUE, width=2)))
+            fig.add_trace(go.Scatter(x=C["day"], y=C["no_news"], name="without news",
+                                     line=dict(color=GREY, width=2, dash="dot")))
+            fig.add_hline(y=.75, line_dash="dot", line_color=INK, line_width=1)
+            fig.update_yaxes(range=[0, 1], tickformat=".0%")
+            figs["agility"] = _fig(style(fig, "", 260, "share giving the right option",
+                                         xtitle="trading days from the day the market showed the move"))
+            body += ("<h4>3 · How much agility does it add?</h4>"
+                     + f"<div class='metrics'><div>Agility gain<b>{ag['agility_gain']:+d} days</b></div>"
+                       f"<div>Earlier than without news<b>{ag['earlier']:.0%}</b></div>"
+                       f"<div>Right before the market<b>{ag['right_before_news']:.0%}</b></div></div>"
+                     + f"<p class='small'>Reliable (≥ 75% right) from day {ag['reliable_day_news']} with news, day "
+                       f"{ag['reliable_day_no_news']} without (0 = the day the market showed the move). Without news "
+                       f"right before the market {ag['right_before_no_news']:.0%}. Per move: earlier {ag['earlier']:.0%}, "
+                       f"same {ag['same']:.0%}, later {ag['later']:.0%}.</p>"
+                     + "<div class='chart' id='agility'></div>")
+        lines = [f"<b>Early warning:</b> news announced {ew['coverage']:.0%} of big price moves, a median "
+                 f"<b>{ew['median_lead']:.0f} trading days</b> before the market showed them (right-way "
+                 f"{ew['coverage']:.0%} vs wrong-way {ew['wrong_way_coverage']:.0%})."]
+        if ag:
+            lines.append(f"<b>Agility:</b> with news, the 5-day decision becomes reliable (≥ 75% right) "
+                         f"<b>{ag['agility_gain']:+d} days</b> earlier than the same model without news (day "
+                         f"{ag['reliable_day_news']} vs {ag['reliable_day_no_news']} relative to the market showing "
+                         f"the move); per move it was earlier in {ag['earlier']:.0%} of cases, later in {ag['later']:.0%}.")
+        if "skill_gain" in R:
+            lines.append(f"<b>Decisions:</b> balanced accuracy {R['skill_over_chance_news'] * 100:+.1f} points over "
+                         f"chance with news vs {R['skill_over_chance_no_news'] * 100:+.1f} without; a clear, non-random "
+                         f"gain in {R['clear_gain']} of {R['cases']} question × commodity cases.")
+        body += "<h4>Conclusion</h4><ul>" + "".join(f"<li>{x}</li>" for x in lines) + "</ul>"
+        body += _why(f"Big move: a change over {effect.MOVE_DAYS} trading days in the largest "
+                     f"{100 - effect.MOVE_PCT}% for that commodity; overlapping moves are counted once. The market "
+                     "'shows' a move on the first day half of it has happened. A move is warned when a new story on "
+                     "the same commodity, pointing the same way, appeared from 5 days before the move began until "
+                     "that day; the lead is counted from the earliest such story. Wrong-way news is the same count "
+                     "for stories pointing against the move: the level news without information would reach. "
+                     "Agility uses the 5-day decision on dates after the cutoff only (model frozen): for how many days "
+                     "before the market showed the move it had been giving the right option without interruption, "
+                     "with news and with the same model without news. Measurements on past data, not guarantees.")
+        steps.append(("Result", "Does it work, and how much earlier?", body))
 
     OUT.mkdir(exist_ok=True)
     label = config.DATASETS[config.dataset()]

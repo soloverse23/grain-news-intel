@@ -338,6 +338,122 @@ def decisions():
         "baseline is luck, corrected for testing many cases; below 0.05 counts as real.")
 
 
+# ------------------------------------------------------------------ 10 conclusion
+@st.cache_data(show_spinner=False, max_entries=2)
+def _effect(_v: str, dataset: str, cutoff: str = "2021-12-31"):
+    from gi import effect
+    from ui.replay_view import _run
+    eng = engine.load_engine()
+    dec = next((x for x in load_all() if x.key == "five_day"), None)
+    reps = {}
+    if dec is not None:
+        for inst in eng["instruments"]:
+            it = eng["decisions"].get((dec.key, inst))
+            if it:
+                reps[inst] = _run(_v, dataset, dec.key, inst, cutoff, it["best_model"])
+    return effect.report(_story_events(_v), prices.load(), eng["instruments"], reps, dec.K if dec else 3,
+                         engine.summary_table(eng))
+
+
+def conclusion():
+    from gi.config import dataset
+    from gi.effect import MOVE_DAYS, MOVE_PCT
+    eng = engine.load_engine()
+    if not eng or not eng.get("decisions"):
+        st.info("Train the decision models first (step 8).")
+        return
+    R = _effect(version(), dataset())
+    ew, ag = R["early"], R["agility_summary"]
+    M = ew["moves"]
+    if M.empty:
+        st.info("No large price moves found.")
+        return
+    flow(f"{len(M)}", "big price moves", "was there news first?", f"{ew['coverage']:.0%}",
+         f"warned · median {ew['median_lead']:.0f} days earlier")
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>1 · How many days earlier does it warn?</div>",
+                unsafe_allow_html=True)
+    c = st.columns(3)
+    c[0].metric("Early-warning lead", f"{ew['median_lead']:.0f} trading days",
+                help="Median, over warned moves: from the first news story pointing the right way to the day the "
+                     "market had made half of the move.")
+    c[1].metric("Big moves warned", f"{ew['coverage']:.0%}",
+                help="Share of big moves preceded by a new story on the same commodity pointing the same way.")
+    c[2].metric("Warned ≥ 3 days ahead", f"{ew['share_lead_ge3']:.0%}", help="Among warned moves.")
+    by = ew["by_category"].dropna(subset=["mean_lead_days"]).sort_values("mean_lead_days")
+    fig = go.Figure(go.Bar(x=by["mean_lead_days"], y=by["category"], orientation="h", marker_color=BLUE,
+                           text=[f"{l:.1f} days · {cv:.0%} of moves · {ct:.0%} of alarms true"
+                                 for l, cv, ct in zip(by["mean_lead_days"], by["coverage"], by["came_true"])],
+                           textposition="outside", cliponaxis=False))
+    fig.update_xaxes(range=[0, by["mean_lead_days"].max() * 2.2])
+    chart(style(fig, "", 70 + 34 * len(by), xtitle="average trading days before the market showed the move"))
+    takeaway(f"By theme: {by.iloc[-1]['category']} news warned earliest ({by.iloc[-1]['mean_lead_days']:.1f} days on average). "
+             f"Strong stories were followed by a big move their way {ew['came_true']:.0%} of the time "
+             f"(by chance: {ew['chance']:.0%}).")
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>2 · How much does the market depend on the news?</div>",
+                unsafe_allow_html=True)
+    c = st.columns(3)
+    c[0].metric("News pointed the right way", f"{ew['coverage']:.0%}", help="Before big moves.")
+    c[1].metric("…the wrong way", f"{ew['wrong_way_coverage']:.0%}",
+                help="Same count with stories pointing against the move: what news without information would give.")
+    c[2].metric("News share of decision weight", f"{R['news_weight_share']:.0%}",
+                help="Average share of the 5-day decision's weight that came from news inputs (rest: prices, season).")
+    takeaway(f"Dependence: right-way news came before {R['dependence_points']:.0f} points more of the big moves "
+             f"than wrong-way news. News carries on average {R['news_weight_share']:.0%} of the weight in the "
+             "5-day decision.")
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>3 · How much agility does it add?</div>",
+                unsafe_allow_html=True)
+    if ag:
+        c = st.columns(3)
+        c[0].metric("Agility gain", f"{ag['agility_gain']:+d} days",
+                    help=f"With news the decision is reliable (≥ 75% of moves get the right option) from day "
+                         f"{ag['reliable_day_news']} relative to the market showing the move; without news from day "
+                         f"{ag['reliable_day_no_news']}. Per-move median: {ag['median_gain']:+.0f} days.")
+        c[1].metric("Earlier than without news", f"{ag['earlier']:.0%}",
+                    help=f"Same: {ag['same']:.0%} · later: {ag['later']:.0%}")
+        c[2].metric("Right before the market", f"{ag['right_before_news']:.0%}",
+                    help=f"Without news: {ag['right_before_no_news']:.0%}. Share of right answers in the 10 days "
+                         "before the market showed the move.")
+        C = R["agility_curve"]
+        fig = go.Figure()
+        fig.add_vrect(x0=-10.5, x1=-0.5, fillcolor="#f2f2f0", line_width=0, layer="below")
+        fig.add_trace(go.Scatter(x=C["day"], y=C["news"], name="with news", line=dict(color=BLUE, width=2)))
+        fig.add_trace(go.Scatter(x=C["day"], y=C["no_news"], name="without news", line=dict(color=GREY, width=2, dash="dot")))
+        fig.add_hline(y=.75, line_dash="dot", line_color=INK, line_width=1)
+        fig.update_yaxes(range=[0, 1], tickformat=".0%")
+        chart(style(fig, "", 260, "share giving the right option", xtitle="trading days from the day the market showed the move"))
+        with st.expander("By commodity"):
+            t = R["agility_by_instrument"][["instrument", "moves", "median_gain", "earlier", "same", "later",
+                                            "right_before_news", "right_before_no_news"]]
+            table(t)
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>Conclusion</div>", unsafe_allow_html=True)
+    lines = [f"**Early warning:** news announced {ew['coverage']:.0%} of big price moves, a median "
+             f"**{ew['median_lead']:.0f} trading days** before the market showed them "
+             f"(right-way {ew['coverage']:.0%} vs wrong-way {ew['wrong_way_coverage']:.0%})."]
+    if ag:
+        lines.append(f"**Agility:** with news, the 5-day decision becomes reliable (≥ 75% right) "
+                     f"**{ag['agility_gain']:+d} days** earlier than the same model without news (day "
+                     f"{ag['reliable_day_news']} vs {ag['reliable_day_no_news']} relative to the market showing the "
+                     f"move); per move it was earlier in {ag['earlier']:.0%} of cases, later in {ag['later']:.0%}.")
+    if "skill_gain" in R:
+        lines.append(f"**Decisions:** balanced accuracy {R['skill_over_chance_news'] * 100:+.1f} points over chance with "
+                     f"news vs {R['skill_over_chance_no_news'] * 100:+.1f} without; a clear, non-random gain in "
+                     f"{R['clear_gain']} of {R['cases']} question × commodity cases.")
+    st.markdown("\n\n".join("- " + x for x in lines))
+    how(f"Big move: a change over {MOVE_DAYS} trading days in the largest {100 - MOVE_PCT}% for that commodity "
+        f"(at least {min(ew['thresholds'].values()):.0f}–{max(ew['thresholds'].values()):.0f}%); overlapping moves "
+        "are counted once. The market 'shows' a move on the first day half of it has happened. A move is warned when "
+        "a new story on the same commodity, pointing the same way, appeared from 5 days before the move began until "
+        "that day; the lead is counted from the earliest such story. Wrong-way news is the same count for stories "
+        "pointing against the move: the level news without information would reach. Agility uses the 5-day "
+        "decision on dates after the cutoff only (model frozen): for how many days before the market showed the "
+        "move it had already been giving the right option without interruption, with news and with the same model "
+        "without news. These are measurements on past data, not guarantees.")
+
+
 def _short_names():
     return {x.name for x in load_all() if x.outcome == "return" and
             ((x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2))}

@@ -31,6 +31,7 @@ STEPS = [
     ("Compare", "Does news move before prices?"),
     ("Learn", "Can it learn good decisions?"),
     ("Ask", "Would it have advised you well?"),
+    ("Result", "Does it work, and how much earlier?"),
 ]
 ss.setdefault("i", 0)
 
@@ -147,6 +148,9 @@ elif i == 7:
 
 elif i == 8:
     ask_view()
+
+elif i == 9:
+    sections.conclusion()
 
 # ------------------------------------------------------------------ update (advanced, collapsed)
 if 1 <= i <= 7:
