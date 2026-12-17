@@ -1,0 +1,10 @@
+# environment
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+# workspace: corpus (licensed article text), caches, models, reports
+workspace/
+.DS_Store
