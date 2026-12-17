@@ -10,7 +10,7 @@ from gi import charts, engine, prices, refine, store
 from gi.charts import BLUE, GREY, INK, LIGHT, RED, style
 from gi.decisions import load_all
 from gi.sources import LABELS
-from ui.common import chart, how, panels, table, takeaway, version  # noqa: F401
+from ui.common import chart, flow, how, panels, table, takeaway, version  # noqa: F401
 
 GREEN = "#2e6b30"
 
@@ -140,9 +140,61 @@ def indicators(inst: str):
     hi = pn[col].abs().idxmax()
     takeaway(f"Strongest news week: {hi:%d %b %Y} (signal {pn.loc[hi, col]:+.1f}). "
              "Blue weeks: news pointed to higher prices; red: lower.")
+    more = stories(inst) or ""
     how("MSI (Market Signal Index) for a week = sum over that week's relevant articles of direction "
-        "(+1 bullish, −1 bearish) × intensity (0–3) × source weight (0.5 + SIS). It summarises what the news "
-        "said about prices that week, giving more weight to more informative sources.")
+        "(+1 bullish, −1 bearish) × intensity (0–3). It summarises what the news said about prices that week.\n\n"
+        + more)
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _story_events(_v: str):
+    from gi import signal as newsig
+    d, _ = panels(_v)
+    w, pw = newsig.weights_at(newsig.article_outcomes(d, prices.load()))
+    return newsig.story_events(d, w, pw)
+
+
+def stories(inst: str):
+    """Versions of the same news merged into stories, cross-checked, and followed over time."""
+    ev = _story_events(version())
+    e = ev[ev["inst"] == inst]
+    if e.empty:
+        return ""
+    g = e.groupby("story")
+    last = g.tail(1).set_index("story")
+    n_st = len(last)
+    multi = last["story_sources"] >= 2
+    conf = g["confirm"].apply(lambda v: (v != 0).any())
+    disp = g["dispute"].sum() > 0
+    st.markdown("<div class='stepq' style='font-size:1rem'>One story, many versions</div>", unsafe_allow_html=True)
+    flow(f"{len(e):,}", "articles", "group versions", f"{n_st:,}", "stories")
+    c = st.columns(3)
+    c[0].metric("Confirmed by a 2nd source", f"{conf.mean():.0%}")
+    c[1].metric("Disputed by a later version", f"{disp.mean():.0%}")
+    c[2].metric("Single source only", f"{(~multi).mean():.0%}")
+    # example: the story with most versions and some disagreement in the last two years
+    recent = e[e["date"] >= e["date"].max() - pd.Timedelta(days=730)]
+    sizes = recent.groupby("story").agg(n=("id", "size"), dis=("dispute", "sum"), src=("publication", "nunique"))
+    if len(sizes):
+        sid = sizes.sort_values(["dis", "src", "n"], ascending=False).index[0]
+        x = e[e["story"] == sid].copy()
+        x["story signal after it"] = x["weighted_signal"].cumsum().round(2)
+        x["agreement"] = x["consensus"].map(lambda v: f"{v:.0%}")
+        x["event"] = np.where(x["new_story"] == 1, "first report",
+                              np.where(x["confirm"] != 0, "confirmed", np.where(x["dispute"] == 1, "disputed", "")))
+        x["date"] = x["date"].dt.strftime("%d %b %Y")
+        st.caption(f"Example: {x['primary_category'].iloc[0]} story on {inst}, {len(x)} versions from "
+                   f"{x['publication'].nunique()} sources")
+        table(x[["date", "publication", "title", "direction", "source_weight", "event", "story signal after it",
+                 "agreement"]].rename(columns={"publication": "source", "source_weight": "source weight"}))
+    return ("Articles on the same commodity and theme, each published within 3 days of the previous one (14 days "
+        "at most), are versions of one story. The story is updated article by article, using only what was "
+        "known on that day: its signal is the source-weighted vote of all versions so far, so a repeat that "
+        "agrees adds nothing and a contradicting version pulls the signal back. A story counts as confirmed "
+        "when a second independent source agrees (agreement ≥ 60%), and as disputed when a later version points "
+        "the other way. Confirmations, disputes and new stories are inputs of the decision models. Source "
+        "weights come from each source's record: how often its articles pointed the right way over the next "
+        "five trading days.")
 
 
 # ------------------------------------------------------------------ 7 evidence
@@ -236,9 +288,10 @@ def decisions():
     lab = st_["decision"].str.replace(" (daily)", "", regex=False) + " · " + st_["instrument"]
     fig.add_trace(go.Bar(y=lab, x=st_["no_news_bal_acc"], name="best without news", orientation="h", marker_color=LIGHT))
     fig.add_trace(go.Bar(y=lab, x=st_["bal_acc"], name="with news", orientation="h", marker_color=BLUE))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.add_trace(go.Scatter(y=lab, x=st_["chance"], mode="markers", name="chance",
+                             marker=dict(symbol="line-ns", size=16, line=dict(width=2, color=INK))))
     fig.update_yaxes(autorange="reversed")
-    chart(style(fig, "", 80 + 30 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
+    chart(style(fig, "", 80 + 30 * len(st_), xtitle="balanced accuracy (black tick = chance: 1 / number of options)"))
     n_yes = (st_["news helps?"] == "yes").sum()
     takeaway(f"News adds predictive value beyond chance in {n_yes} of {len(st_)} decision × commodity cases.")
 
@@ -246,13 +299,16 @@ def decisions():
                 unsafe_allow_html=True)
     fig = go.Figure()
     fig.add_trace(go.Bar(y=lab, x=st_["confident_accuracy"], orientation="h", marker_color=BLUE,
-                         text=[f"{a:.0%} · {s:.0%} of periods" for a, s in zip(st_["confident_accuracy"], st_["confident_share"])],
+                         text=[(f"{a:.0%} · {s:.0%} of periods" if pd.notna(a) else "no confident calls")
+                               for a, s in zip(st_["confident_accuracy"], st_["confident_share"])],
                          textposition="outside", showlegend=False))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.add_trace(go.Scatter(y=lab, x=st_["chance"], mode="markers", showlegend=False,
+                             marker=dict(symbol="line-ns", size=16, line=dict(width=2, color=INK))))
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0, 1.05])
     chart(style(fig, "", 80 + 30 * len(st_), xtitle="share of confident calls that were right"))
     short = st_[st_["decision"].isin(_short_names())]
+    short = short[short["confident_accuracy"].notna()]
     if len(short):
         w = short["confident_share"] * short["n"]
         acc = float((short["confident_accuracy"] * w).sum() / w.sum())
@@ -264,18 +320,18 @@ def decisions():
                       "bal_acc": [st_["price_season_bal_acc"].mean(), st_["news_only_bal_acc"].mean(), st_["bal_acc"].mean()]})
     fig = go.Figure(go.Bar(x=g["bal_acc"], y=g["input"], orientation="h", marker_color=[LIGHT, BLUE, INK],
                            text=[f"{v:.3f}" for v in g["bal_acc"]], textposition="outside"))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
     fig.update_yaxes(autorange="reversed")
-    fig.update_xaxes(range=[0.45, max(0.75, g["bal_acc"].max() + .05)])
+    fig.update_xaxes(range=[0.3, max(0.75, g["bal_acc"].max() + .05)])
     chart(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
     with st.expander("Table"):
         table(st_, ["decision", "instrument", "news helps?", "bal_acc", "news_only_bal_acc", "price_season_bal_acc",
                     "no_news_bal_acc", "confident_accuracy", "confident_share", "q_model"])
-    how("Every decision is a yes/no question checked against what the price did next (e.g. 'is the price "
-        "lower in 4 weeks?'). Models are trained only on the past and tested on the following months, "
+    how("Every question has two or three options (e.g. sell, wait, buy); each option is right when the price "
+        "then moves in its band (e.g. falls more than 1% in a week). One model chooses among all options. Models are trained only on the past and tested on the following months, "
         "repeatedly (walk-forward). Balanced accuracy averages the hit rate on 'yes' and on 'no' periods, "
-        "so always giving the usual answer scores 0.5. A call is 'confident' when the model's probability is "
-        "at least 60% or at most 40% (fixed in advance). The models see three groups of inputs: the news "
+        "so always giving the usual answer scores the chance level (0.33 with three options, 0.5 with two). "
+        "A call is 'confident' when the chosen option leads the next one by at least 20 points (fixed in "
+        "advance). The models see three groups of inputs: the news "
         "signal (with sources weighted by their track record up to that date), price history (recent change, "
         "momentum, volatility, distance from the one-year average) and the time of year. 'News only' and "
         "'Prices & season only' are the same model given one group, to show what each adds. The q-value is the chance the gain over the no-news "
@@ -283,7 +339,8 @@ def decisions():
 
 
 def _short_names():
-    return {x.name for x in load_all() if (x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2)}
+    return {x.name for x in load_all() if x.outcome == "return" and
+            ((x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2))}
 
 
 __all__ = ["collect", "clean", "relevance", "coding", "sources", "indicators", "evidence", "decisions",

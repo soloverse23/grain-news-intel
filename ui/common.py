@@ -112,3 +112,12 @@ def pipeline_strip():
 
 __all__ = ["setup", "takeaway", "how", "chart", "table", "version", "panels", "data_label",
            "pipeline_strip", "charts"]
+
+
+def flow(a_num: str, a_lab: str, verb: str, b_num: str, b_lab: str):
+    """One line: what goes in → what the system does → what comes out."""
+    st.markdown(
+        f"<div class='flow'><div class='fbox'><div class='fnum'>{a_num}</div><div class='flab'>{a_lab}</div></div>"
+        f"<div class='fverb'>{verb}</div>"
+        f"<div class='fbox out'><div class='fnum'>{b_num}</div><div class='flab'>{b_lab}</div></div></div>",
+        unsafe_allow_html=True)

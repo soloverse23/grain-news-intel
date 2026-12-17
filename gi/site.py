@@ -38,6 +38,12 @@ def _flow(a, al, verb, b, bl) -> str:
             f"<div class='flab'>{bl}</div></div></div>")
 
 
+def _option_colors(dec) -> list[str]:
+    if dec.outcome != "return":
+        return ["#8a8a8a"] * (dec.K - 1) + [RED]
+    return [RED, BLUE] if dec.K == 2 else [RED] + ["#8a8a8a"] * (dec.K - 2) + [BLUE]
+
+
 def _take(t: str) -> str:
     return f"<div class='take'>{t}</div>"
 
@@ -172,14 +178,32 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
             fig.add_trace(go.Scatter(x=s.index, y=s, name=f"{inst} price", yaxis="y2", line=dict(color=INK, width=1.2)))
         fig.update_layout(yaxis2=dict(overlaying="y", side="right", showgrid=False))
         figs[f"signal_{inst}"] = _fig(style(fig, "", 320, "weekly news signal"))
+    from . import signal as newsig
+    w_, pw_ = newsig.weights_at(ws.outcomes)
+    ev = newsig.story_events(d, w_, pw_)
+    sg = ev.groupby("story")
+    n_st = sg.ngroups
+    s_conf = float(sg["confirm"].apply(lambda v: (v != 0).any()).mean())
+    s_disp = float((sg["dispute"].sum() > 0).mean())
+    s_single = float((sg["story_sources"].max() < 2).mean())
+    story_html = ("<h4>One story, many versions</h4>" + _flow(num(len(ev)), "articles", "group versions", num(n_st), "stories")
+                  + f"<div class='metrics'><div>Confirmed by a 2nd source<b>{s_conf:.0%}</b></div>"
+                    f"<div>Disputed by a later version<b>{s_disp:.0%}</b></div><div>Single source only<b>{s_single:.0%}</b></div></div>")
+    story_why = ("Articles on the same commodity and theme, each within 3 days of the previous one (14 days at "
+                         "most), are versions of one story. The story is updated article by article with only what was "
+                         "known that day: its signal is the source-weighted vote of all versions so far, so an agreeing "
+                         "repeat adds nothing and a contradicting version pulls it back. Confirmed: a second independent "
+                         "source agrees (agreement ≥ 60%). Disputed: a later version points the other way. Source weights "
+                         "come from each source's record of pointing the right way over the next five trading days.")
     tabs = "".join(f"<button class='tab' onclick=\"showInst('signal','{i}',this)\">{i}</button>" for i in insts)
     steps.append(("Signal", "What did the news say each week?",
-                  _flow(num(len(d)), "coded stories", "sum per week", num(len(pns["W"])), "weeks of signal")
+                  _flow(num(len(d)), "coded articles", "sum per week", num(len(pns["W"])), "weeks of signal")
                   + f"<div class='tabs'>{tabs}</div>"
                   + "".join(f"<div class='chart inst-signal' data-inst='{i}' id='signal_{i}'></div>" for i in insts)
                   + _take("Blue weeks: the news pointed to higher prices; red: lower. The line is the price.")
-                  + _why("Each week: sum over its stories of direction (+1 up, −1 down) × strength (0–3) × source "
-                         "weight. One number per week and commodity.")))
+                  + story_html
+                  + _why("Each week: sum over its articles of direction (+1 up, −1 down) × strength (0–3). One "
+                         "number per week and commodity. " + story_why)))
 
     # 7 compare
     vtxt = {}
@@ -217,14 +241,17 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     fig = go.Figure()
     fig.add_trace(go.Bar(y=labs, x=st_["no_news_bal_acc"], name="without news", orientation="h", marker_color=LIGHT))
     fig.add_trace(go.Bar(y=labs, x=st_["bal_acc"], name="with news", orientation="h", marker_color=BLUE))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.add_trace(go.Scatter(y=labs, x=st_["chance"], mode="markers", name="chance",
+                             marker=dict(symbol="line-ns", size=16, line=dict(width=2, color=INK))))
     fig.update_yaxes(autorange="reversed")
-    figs["learn"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
+    figs["learn"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="balanced accuracy (black tick = chance)"))
     nyes = int(((st_["q_model"] < 0.05) & (st_["diff_model"] > 0)).sum())
     fig = go.Figure(go.Bar(y=labs, x=st_["confident_accuracy"], orientation="h", marker_color=BLUE, showlegend=False,
-                           text=[f"{a:.0%} · {c:.0%} of dates" for a, c in zip(st_["confident_accuracy"], st_["confident_share"])],
+                           text=[(f"{a:.0%} · {c:.0%} of dates" if pd.notna(a) else "no confident calls")
+                                 for a, c in zip(st_["confident_accuracy"], st_["confident_share"])],
                            textposition="outside"))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.add_trace(go.Scatter(y=labs, x=st_["chance"], mode="markers", showlegend=False,
+                             marker=dict(symbol="line-ns", size=16, line=dict(width=2, color=INK))))
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0, 1.1])
     figs["conf"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="share of confident calls that were right"))
@@ -232,12 +259,13 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
          ("All together", st_["bal_acc"].mean(), INK)]
     fig = go.Figure(go.Bar(x=[v for _, v, _ in g], y=[k for k, _, _ in g], orientation="h", marker_color=[c for *_, c in g],
                            text=[f"{v:.3f}" for _, v, _ in g], textposition="outside"))
-    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
     fig.update_yaxes(autorange="reversed")
-    fig.update_xaxes(range=[0.45, max(0.75, max(v for _, v, _ in g) + .05)])
+    fig.update_xaxes(range=[0.3, max(0.75, max(v for _, v, _ in g) + .05)])
     figs["groups"] = _fig(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
-    shortn = {x.name for x in load_all() if (x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2)}
+    shortn = {x.name for x in load_all() if x.outcome == "return" and
+              ((x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2))}
     sh = st_[st_["decision"].isin(shortn)]
+    sh = sh[sh["confident_accuracy"].notna()]
     wc = sh["confident_share"] * sh["n"]
     conf_txt = (f"Short-horizon decisions: when confident it was right {float((sh['confident_accuracy'] * wc).sum() / wc.sum()):.0%} "
                 f"of the time ({float(wc.sum() / sh['n'].sum()):.0%} of dates).") if len(sh) else ""
@@ -249,14 +277,16 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                   + "<h4>When it is confident, how often is it right?</h4><div class='chart' id='conf'></div>"
                   + (_take(conf_txt) if conf_txt else "")
                   + "<h4>What does the answer rest on?</h4><div class='chart' id='groups'></div>"
-                  + _why("A call is 'confident' when the model gives its answer at least 60% probability (fixed in "
+                  + _why("Every question has two or three options (e.g. sell, wait, buy), each right when the price "
+                         "then moves in its band; one model chooses among them. Chance is 1 / number of options. "
+                         "A call is 'confident' when the chosen option leads the next one by at least 20 points (fixed in "
                          "advance). Inputs come in three groups: the news signal (sources weighted by their track "
                          "record up to that date), price history and the time of year; 'news only' and 'prices & "
                          "season only' are the same model given one group. "
                          "Each decision is a yes/no question checked against what the price did next. Models learn "
                          "from the past only and are tested on the following months, moving forward in time. "
-                         "Balanced accuracy averages the hit rate on both answers, so always giving the same answer "
-                         "scores 0.5. 'Clear gain': better than the best no-news method, with a corrected "
+                         "Balanced accuracy averages the hit rate over the options, so always giving the same answer "
+                         "scores the chance level. 'Clear gain': better than the best no-news method, with a corrected "
                          "probability of luck below 5%.")))
 
     # 9 ask (precomputed replays)
@@ -278,16 +308,18 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         rows = r["rows"]
         nh = 3 if dec.freq == "W" else 2
         ask["items"][f"{dk}|{inst}"] = {
-            "question": dec.question, "inst": inst, "yes": dec.action_if_true, "no": dec.action_if_false,
+            "question": dec.question, "inst": inst, "opts": dec.options, "bands": dec.bands(),
+            "cols": _option_colors(dec),
             "exact": bool(r.get("reasons_exact", True)), "freq": dec.freq, "horizon": dec.horizon,
             "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
             "hit": r["hit"], "hit_conf": None if pd.isna(r["hit_confident"]) else r["hit_confident"],
             "n_conf": int(r["rows"]["confident"].sum()), "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
-            "verdict": replay.verdict(r),
+            "verdict": replay.verdict(r), "usual": r["usual_option"],
             "rows": [{"t": f"{x.period:%Y-%m-%d}", "rec": x.recommendation, "conf": round(float(x.confidence), 3),
                       "out": round(float(x.outcome), 2), "ok": bool(x.correct), "n": int(x.n_articles),
                       "h": [[ti, di, pu] for ti, di, pu in x.headlines[:nh]],
-                      "p": round(float(x.p), 3), "r": x.reasons} for x in rows.itertuples()]}
+                      "p": [round(v, 3) for v in x.probs], "a": int(x.answer), "ru": int(x.runner_up),
+                      "y": int(x.y), "cf": bool(x.confident), "r": x.reasons, "g": x.groups} for x in rows.itertuples()]}
     for inst in insts:
         s = px[inst].dropna()
         ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
@@ -299,7 +331,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                   f"<select id='q' onchange='askInit()'>{qopts}</select>"
                   "<div class='stepper'><button onclick='askMove(-1)'>◀</button><input id='slider' type='range' min='0' "
                   "max='0' value='0' oninput='askShow()'><button onclick='askMove(1)'>▶</button></div>"
-                  "<div id='ask'></div><div class='chart' id='askwhy'></div><div id='askwhynote'></div>"
+                  "<div id='choice'></div><div id='ask'></div><div class='chart' id='askwhy'></div><div id='askwhynote'></div>"
                   "<div id='asknews'></div><div class='chart' id='askpath'></div><div id='askres'></div>"
                   "<h4>Its record over all later dates</h4><div id='score'></div><div class='chart' id='askall'></div>"
                   "<div id='verdict'></div>"
@@ -348,6 +380,7 @@ select,input[type=range]{font:inherit;width:100%;margin:.3rem 0;padding:.3rem}
 .stepper{display:flex;gap:.4rem;align-items:center}.stepper button{font:inherit;border:1px solid #d9d9d9;background:#fff;border-radius:4px;padding:.3rem .8rem;cursor:pointer}
 .card{border:1px solid #d9d9d9;border-radius:4px;padding:.6rem .8rem;margin:.5rem 0}.card .h{font-size:.72rem;color:#8a8a8a;text-transform:uppercase;letter-spacing:.05em}
 .big{font-size:1.2rem;margin:.2rem 0}.metrics{display:flex;gap:.5rem;flex-wrap:wrap}.metrics div{flex:1 1 120px;border:1px solid #e3e3e3;border-radius:4px;padding:.4rem .7rem}
+.choice{display:flex;gap:.5rem;flex-wrap:wrap;margin:.6rem 0}.choice div{flex:1 1 150px;border:1px solid #e3e3e3;border-top:3px solid;border-radius:3px;padding:.45rem .6rem}.choice span{display:block;font-size:.8rem;color:#8a8a8a}
 .vs{display:flex;height:26px;border-radius:3px;overflow:hidden;margin:.4rem 0 .2rem;font-size:.8rem;color:#fff;line-height:26px}.vs div{padding:0 .5rem;white-space:nowrap;overflow:hidden}
 .metrics b{display:block;font-size:1.3rem;font-weight:400}
 .navb{display:flex;justify-content:space-between;margin-top:1.4rem}.navb button{font:inherit;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:4px;padding:.5rem 1rem;cursor:pointer}
@@ -381,40 +414,41 @@ function showInst(kind,inst,btn){document.querySelectorAll('.inst-'+kind).forEac
 function srcExplain(){const s=document.getElementById('srcsel');document.getElementById('srcexp').textContent=SRCEXP[s.value]}
 let A=null;
 function askInit(){A=ASK.items[document.getElementById('q').value];if(!A)return;const sl=document.getElementById('slider');
+ document.getElementById('choice').innerHTML='<div class="choice">'+A.opts.map((o,k)=>`<div style="border-top-color:${A.cols[k]}"><b>${esc(o)}</b><span>right if the ${esc(A.bands[k])}</span></div>`).join('')+'</div>';
  sl.max=A.rows.length-1;sl.value=0;askAll();askShow()}
 function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmt(t){return new Date(t).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}
 const GN={news:'News',px:'Prices',season:'Time of year'};
-function askWhy(x){const p=x.p,win=p>=.5?A.yes:A.no,g={};x.r.forEach(v=>{if(v[1])g[v[1]]=(g[v[1]]||0)+v[3]});
- const gt=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} <b>${Math.round(v*100)}%</b>`).join(' · ');
- return `<div class="card"><div class="h">Why this answer</div><div>Winner: <b>${esc(win)}</b></div>
- <div class="vs"><div style="width:${(p*100).toFixed(1)}%;background:${p>=.5?'#1f4e79':'#9fb3c8'}">${esc(A.yes)} ${Math.round(p*100)}%</div><div style="width:${((1-p)*100).toFixed(1)}%;background:${p<.5?'#9e2a2b':'#d9b3b3'};text-align:right">${esc(A.no)} ${Math.round((1-p)*100)}%</div></div>
+function optBar(x){return '<div class="vs">'+A.opts.map((o,k)=>`<div title="${esc(o)} ${Math.round(x.p[k]*100)}%" style="width:${(x.p[k]*100).toFixed(1)}%;background:${A.cols[k]};opacity:${k===x.a?1:.45}">${esc(o)} ${Math.round(x.p[k]*100)}%</div>`).join('')+'</div>'}
+function askWhy(x){const g=x.g;
+ const gt=Object.entries(g).filter(e=>e[1]>=.005).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} <b>${Math.round(v*100)}%</b>`).join(' · ');
+ return `<div class="card"><div class="h">Why this answer</div><div><b>${esc(A.opts[x.a])}</b> (${Math.round(x.p[x.a]*100)}%) won over <b>${esc(A.opts[x.ru])}</b> (${Math.round(x.p[x.ru]*100)}%).</div>
  <div class="small">Weight by input: ${gt}</div></div>`}
 function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];const unit=A.freq==='W'?'weeks':'trading days';
  const heads=x.h.length?x.h.map(h=>`<div><span style="color:${h[1]==='bullish'?'#1f4e79':h[1]==='bearish'?'#9e2a2b':'#8a8a8a'}">■</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period.</div>';
- document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b></div><div class="small">confidence ${Math.round(x.conf*100)}% · ${x.n} new article(s)</div></div>`+askWhy(x);
+ document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b>${x.cf?' · confident':''}</div>${optBar(x)}<div class="small">${x.n} new article(s) on ${A.inst}, plus earlier news and prices</div></div>`+askWhy(x);
  document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News behind it</div>${heads}</div>`;
  const R=[...x.r].reverse(),mx=Math.max(0.1,...R.map(v=>Math.abs(v[2])))*1.35;
- Plotly.react('askwhy',[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?'#1f4e79':'#9e2a2b')},
+ Plotly.react('askwhy',[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?A.cols[x.a]:A.cols[x.ru])},
   text:R.map(v=>Math.round(v[3]*100)+'%'),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} of the weight<extra></extra>'}],
   {height:70+30*R.length,margin:{l:190,r:30,t:28,b:10},font:{family:'Georgia, serif',size:12},showlegend:false,
    xaxis:{range:[-mx,mx],showticklabels:false,zeroline:true,zerolinecolor:'#8a8a8a',showgrid:false},
-   annotations:[{x:-mx,y:1.12,yref:'paper',text:'← '+esc(A.no),showarrow:false,xanchor:'left',font:{color:'#9e2a2b'}},
-                {x:mx,y:1.12,yref:'paper',text:esc(A.yes)+' →',showarrow:false,xanchor:'right',font:{color:'#1f4e79'}}]},CFG);
- document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason: its direction shows which answer it pushes towards, the number its share of the total weight in this answer.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`;
+   annotations:[{x:-mx,y:1.12,yref:'paper',text:'← '+esc(A.opts[x.ru]),showarrow:false,xanchor:'left',font:{color:A.cols[x.ru]}},
+                {x:mx,y:1.12,yref:'paper',text:esc(A.opts[x.a])+' →',showarrow:false,xanchor:'right',font:{color:A.cols[x.a]}}]},CFG);
+ document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason: its direction shows which of the two leading options it favours, the number its share of the total weight.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`;
  const P=ASK.prices[A.inst],t0=new Date(x.t),t1=new Date(t0);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));
  const lo=new Date(t0);lo.setDate(lo.getDate()-60);const hi=new Date(t1);hi.setDate(hi.getDate()+10);
  const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});
  Plotly.react('askpath',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1.3}}],{height:200,margin:{l:45,r:10,t:10,b:30},font:{family:'Georgia, serif',size:12},
   shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1.toISOString().slice(0,10),y0:0,y1:1,fillcolor:'#f2f2f0',line:{width:0},layer:'below'}],showlegend:false},CFG);
  const then=A.outcome==='return'?`The price ${x.out<0?'fell':'rose'} ${Math.abs(x.out).toFixed(1)}% over the next ${A.horizon} ${unit} (shaded).`:`Volatility over the next ${A.horizon} ${unit}: ${x.out.toFixed(0)}% (annualised).`;
- document.getElementById('askres').innerHTML=`<div class="take">${then} The answer was <b class="${x.ok?'ok':'bad'}">${x.ok?'right':'wrong'}</b>.</div>`;
+ document.getElementById('askres').innerHTML=`<div class="take">${then} The right choice was <b>${esc(A.opts[x.y])}</b>; the answer was <b class="${x.ok?'ok':'bad'}">${x.ok?'right':'wrong'}</b>.</div>`;
  const el=document.getElementById('askall');if(el&&el.data)Plotly.relayout(el,{shapes:[{type:'line',xref:'x',yref:'paper',x0:x.t,x1:x.t,y0:0,y1:1,line:{color:'#1f4e79',width:1}}]})}
 function askAll(){const P=ASK.prices[A.inst];const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-200);
  const xs=[],ys=[];P.t.forEach((d,k)=>{if(new Date(d)>=c0){xs.push(d);ys.push(P.y[k])}});
  const map=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));const near=t=>{let d=new Date(t);for(let k=0;k<7;k++){const s=d.toISOString().slice(0,10);if(map[s]!==undefined)return map[s];d.setDate(d.getDate()-1)}return null};
- document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>When confident<b>${A.hit_conf===null?'–':Math.round(A.hit_conf*100)+'%'}</b></div><div>Prices &amp; season<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff; 'when confident': the ${A.n_conf} dates with at least 60% probability.</p>`;
+ document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>When confident<b>${A.hit_conf===null?'–':Math.round(A.hit_conf*100)+'%'}</b></div><div>Prices &amp; season<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff; 'when confident': the ${A.n_conf} dates where the chosen option led the next by at least 20 points. Guessing: ${Math.round(100/A.opts.length)}%. 'Usual answer' always says '${esc(A.usual)}', the most common right option while learning; it can score well on plain hit rate by ignoring the other options, so the verdict uses balanced accuracy, which weighs every option equally.</p>`;
  Plotly.newPlot('askall',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1},hoverinfo:'skip'},
   {x:A.rows.map(r=>r.t),y:A.rows.map(r=>near(r.t)),mode:'markers',marker:{size:6,color:A.rows.map(r=>r.ok?'#2e6b30':'#9e2a2b')},text:A.rows.map(r=>r.rec),hovertemplate:'%{x}: %{text}<extra></extra>'}],
   {height:240,margin:{l:45,r:10,t:10,b:30},showlegend:false,font:{family:'Georgia, serif',size:12},

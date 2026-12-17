@@ -10,12 +10,20 @@
    This is the optimal vote weight for independent noisy voters: a coin-flip source
    (h = 0.5) gets 0, a source right 80% of the time gets 1.39. Sources without history
    before the cutoff get the prior weight (h = prior hit rate of all sources pooled).
-3. Story aggregation. Articles on the same commodity and theme within STORY_DAYS of
-   the story's first article are one story: it is dated at its first publication (when
-   the information became public), and its signal is the weighted vote
-       s = sum_i w_i d_i I_i / sum_i w_i ,
-   so repeated coverage is counted once, and unreliable or late sources barely move it.
-   The number of articles stays available as coverage (salience).
+3. Stories, followed forward in time. Versions of the same news (same commodity and theme,
+   each within STORY_DAYS of the story's previous article, at most STORY_SPAN days in all)
+   form one story. Articles are processed in publication order and the story is updated
+   only with what was known at that moment:
+       S_j = sum_{i<=j} w_i s_i / sum_{i<=j} w_i        (weighted vote of all versions so far)
+   Each article enters the signal as the change it causes, S_j - S_{j-1}: a new story adds
+   its signal, a repeat that agrees changes nothing, a contradicting version pulls it back.
+   So repeated coverage is counted once and no later version leaks into an earlier date.
+4. Cross-checking the versions. At every update the story records
+       consensus_j = |sum w_i s_i| / sum w_i |s_i|     (1 = all versions agree)
+       sources_j   = independent sources so far
+   A story is *confirmed* when a second independent source agrees with it (consensus
+   >= 0.6) and *disputed* when a new version points the other way. Confirmations (signed)
+   and disputes are counted per period as separate inputs, next to new stories.
 """
 from __future__ import annotations
 
@@ -27,7 +35,8 @@ from .prices import daily_panel
 
 HORIZON = 5        # trading days used to judge an article's direction
 PRIOR_N = 20       # strength of the shrinkage prior (pseudo-articles)
-STORY_DAYS = 3
+STORY_DAYS = 3     # max gap between consecutive versions of a story
+STORY_SPAN = 14    # max length of a story
 
 
 def article_outcomes(d: pd.DataFrame, prices: pd.DataFrame, horizon: int = HORIZON) -> pd.DataFrame:
@@ -77,44 +86,59 @@ def weights_at(outcomes: pd.DataFrame, cutoff=None) -> tuple[dict, float]:
     return dict(zip(tr["publication"], tr["weight"])), tr.attrs["prior_weight"]
 
 
-def stories(d: pd.DataFrame) -> pd.Series:
-    """Story id per article: same instrument and primary category, within STORY_DAYS of the
-    story's first article."""
-    s = d[["date", "impact_commodity", "primary_category"]].copy()
-    s["inst"] = s["impact_commodity"].map(INSTRUMENT_FOR_COMMODITY).fillna("WHEAT")
-    s = s.sort_values("date")
-    sid = pd.Series(index=s.index, dtype=object)
-    for (inst, cat), g in s.groupby(["inst", "primary_category"]):
-        start, k = None, 0
-        for i, t in zip(g.index, g["date"]):
-            if start is None or (t - start).days > STORY_DAYS:
-                start, k = t, k + 1
-            sid[i] = f"{inst}|{cat}|{k}"
-    return sid.reindex(d.index)
+def story_events(d: pd.DataFrame, weights: dict | None, prior_weight: float = 1.0) -> pd.DataFrame:
+    """One row per article, in publication order, carrying the change it causes in its story
+    (weighted_signal) and the cross-check events. weights=None: equal weights (ablation).
+    The column layout is the one `indicators.panel` expects."""
+    a = d.copy()
+    a["w"] = 1.0 if weights is None else a["publication"].map(weights).fillna(prior_weight)
+    a["inst"] = a["impact_commodity"].map(INSTRUMENT_FOR_COMMODITY).fillna("WHEAT")
+    a = a.sort_values(["date", "id"]).reset_index(drop=True)
+    n = len(a)
+    delta, confirm, dispute, new, story, cons, nsrc = (np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n),
+                                                       np.empty(n, dtype=object), np.zeros(n), np.zeros(n))
+    for (inst, cat), g in a.groupby(["inst", "primary_category"], sort=False):
+        st = None
+        for i in g.index:
+            t, w, x, src = a.at[i, "date"], a.at[i, "w"], a.at[i, "signal"], a.at[i, "publication"]
+            if st is None or (t - st["last"]).days > STORY_DAYS or (t - st["first"]).days > STORY_SPAN:
+                st = {"first": t, "last": t, "A": 0.0, "B": 0.0, "W": 0.0, "S": 0.0, "src": set(),
+                      "confirmed": False, "id": f"{inst}|{cat}|{i}"}
+                new[i] = 1
+            before = st["S"]
+            if before != 0 and x != 0 and np.sign(x) != np.sign(before) and w > 0:
+                dispute[i] = 1
+            st["A"] += w * x
+            st["B"] += w * abs(x)
+            st["W"] += w
+            st["src"].add(src)
+            st["last"] = t
+            st["S"] = st["A"] / st["W"] if st["W"] > 0 else 0.0
+            c = abs(st["A"]) / st["B"] if st["B"] > 0 else 0.0
+            if not st["confirmed"] and len(st["src"]) >= 2 and c >= 0.6 and st["S"] != 0:
+                st["confirmed"] = True
+                confirm[i] = st["S"]
+            delta[i], story[i], cons[i], nsrc[i] = st["S"] - before, st["id"], c, len(st["src"])
+    a["weighted_signal"], a["confirm"], a["dispute"], a["new_story"] = delta, confirm, dispute, new
+    a["story"], a["consensus"], a["story_sources"] = story, cons, nsrc
+    a["source_weight"] = a["w"]
+    a["top_source"] = a["w"] >= np.nanpercentile(a["w"], 67) if n else False
+    return a
+
+
+def story_panel(ev: pd.DataFrame, freq: str) -> pd.DataFrame:
+    """Per period and instrument: signed confirmations, disputes, new stories."""
+    from .indicators import _period
+    e = ev.copy()
+    e["t"] = _period(e["date"], freq)
+    out = []
+    for col, name in (("confirm", "STCONF"), ("dispute", "STDISP"), ("new_story", "STNEW")):
+        pv = e.pivot_table(index="t", columns="inst", values=col, aggfunc="sum", fill_value=0)
+        pv.columns = [f"{name}_{c}" for c in pv.columns]
+        out.append(pv)
+    return pd.concat(out, axis=1)
 
 
 def story_frame(d: pd.DataFrame, weights: dict | None, prior_weight: float = 1.0) -> pd.DataFrame:
-    """Collapse articles into stories (one row each) in the column layout `indicators.panel` expects.
-    weights=None: equal weights (ablation)."""
-    a = d.copy()
-    a["w"] = 1.0 if weights is None else a["publication"].map(weights).fillna(prior_weight)
-    a["story"] = stories(a)
-    a["wd"] = a["w"] * a["signal"]
-    a = a.sort_values("date")
-    g = a.groupby("story")
-    first = g.head(1).set_index("story")
-    wsum = g["w"].sum()
-    s = pd.DataFrame({
-        "id": first["id"], "date": first["date"], "publication": first["publication"], "title": first["title"],
-        "impact_commodity": first["impact_commodity"], "primary_category": first["primary_category"],
-        "categories": g["categories"].agg(lambda x: ";".join(sorted(set(";".join(x).split(";"))))),
-        "signal": g["signal"].mean(),
-        "weighted_signal": (g["wd"].sum() / wsum.where(wsum > 0)).fillna(0.0),
-        "intensity": g["intensity"].max(), "risk_flag": g["risk_flag"].max(),
-        "cluster_size": g["cluster_size"].sum() if "cluster_size" in a else g.size(),
-        "n_articles": g.size(), "n_sources": g["publication"].nunique(),
-        "source_weight": g["w"].mean(), "topic": first["topic"] if "topic" in first else -1,
-        "top_source": g["w"].max() >= np.nanpercentile(a["w"], 67),
-    })
-    s["direction"] = np.where(s["weighted_signal"] > 0, "bullish", np.where(s["weighted_signal"] < 0, "bearish", "neutral"))
-    return s.reset_index(drop=True)
+    """Backward-compatible name: the article-level story events."""
+    return story_events(d, weights, prior_weight)

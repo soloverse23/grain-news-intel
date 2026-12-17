@@ -57,15 +57,7 @@ st.markdown(f"<div class='stepno'>Step {i + 1} of {len(STEPS)}</div><h2 class='s
 
 
 # ------------------------------------------------------------------ building blocks
-def flow(a_num: str, a_lab: str, verb: str, b_num: str, b_lab: str):
-    """One line: what goes in → what the system does → what comes out."""
-    st.markdown(
-        f"<div class='flow'><div class='fbox'><div class='fnum'>{a_num}</div><div class='flab'>{a_lab}</div></div>"
-        f"<div class='fverb'>{verb}</div>"
-        f"<div class='fbox out'><div class='fnum'>{b_num}</div><div class='flab'>{b_lab}</div></div></div>",
-        unsafe_allow_html=True)
-
-
+from ui.common import flow  # noqa: E402
 def n(x) -> str:
     return f"{int(x):,}" if x is not None and pd.notna(x) else "–"
 

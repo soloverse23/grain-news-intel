@@ -32,43 +32,65 @@ def _card(title: str, body: str):
                 f"{title}</div>{body}</div>", unsafe_allow_html=True)
 
 
+def option_colors(dec) -> list[str]:
+    """Lowest outcome band first: falling price red, rising blue, in between grey."""
+    if dec.outcome != "return":
+        return ["#8a8a8a", RED][:dec.K] if dec.K == 2 else ["#8a8a8a"] * (dec.K - 1) + [RED]
+    return [RED, BLUE] if dec.K == 2 else [RED] + ["#8a8a8a"] * (dec.K - 2) + [BLUE]
+
+
+def choice_card(dec):
+    """The question as a choice: every option and when it is the right one."""
+    cols = option_colors(dec)
+    boxes = "".join(
+        f"<div style='flex:1 1 150px;border:1px solid #e3e3e3;border-top:3px solid {c};border-radius:3px;"
+        f"padding:.45rem .6rem'><div style='font-weight:600'>{html.escape(o)}</div>"
+        f"<div style='font-size:.8rem;color:{GREY}'>right if the {html.escape(b)}</div></div>"
+        for o, b, c in zip(dec.options, dec.bands(), cols))
+    st.markdown(f"<div style='display:flex;gap:.5rem;flex-wrap:wrap;margin:.2rem 0 .8rem 0'>{boxes}</div>",
+                unsafe_allow_html=True)
+
+
+def option_bar(dec, probs, win: int) -> str:
+    cols = option_colors(dec)
+    return ("<div style='display:flex;height:28px;border-radius:3px;overflow:hidden;margin:.45rem 0 .25rem 0;"
+            "font-size:.8rem;color:#fff;line-height:28px'>"
+            + "".join(f"<div title='{html.escape(o)} {p:.0%}' style='width:{p * 100:.1f}%;background:{c};"
+                      f"opacity:{1 if k == win else .45};padding:0 .4rem;white-space:nowrap;overflow:hidden'>"
+                      f"{html.escape(o)} {p:.0%}</div>"
+                      for k, (o, p, c) in enumerate(zip(dec.options, probs, cols)))
+            + "</div>")
+
+
 def _reasons(dec, x, exact: bool):
-    """The winning answer against the alternative, and the weight of every reason behind it."""
-    yes, no = dec.action_if_true, dec.action_if_false
-    p = float(x["p"])
-    win = yes if p >= .5 else no
-    bar = (f"<div style='display:flex;height:26px;border-radius:3px;overflow:hidden;margin:.4rem 0 .2rem 0;"
-           f"font-size:.8rem;color:#fff;line-height:26px'>"
-           f"<div style='width:{p * 100:.1f}%;background:{BLUE if p >= .5 else '#9fb3c8'};padding-left:.5rem;white-space:nowrap'>"
-           f"{html.escape(yes)} {p:.0%}</div><div style='width:{(1 - p) * 100:.1f}%;background:"
-           f"{RED if p < .5 else '#d9b3b3'};text-align:right;padding-right:.5rem;white-space:nowrap'>"
-           f"{html.escape(no)} {1 - p:.0%}</div></div>")
+    """Winner against the runner-up, and the weight of every reason behind the choice."""
+    win, other = int(x["answer"]), int(x["runner_up"])
+    pw, po = x["probs"][win], x["probs"][other]
     rs = x["reasons"]
-    groups = {}
-    for name, g, c, sh in rs:
-        if g:
-            groups[g] = groups.get(g, 0) + sh
+    groups = x["groups"]
     gtxt = " · ".join(f"{replay.GROUP_NAMES[g]} <b>{v:.0%}</b>" for g, v in
-                      sorted(groups.items(), key=lambda kv: -kv[1]))
-    _card("Why this answer", f"<div style='font-size:1.05rem'>Winner: <b>{html.escape(win)}</b></div>{bar}"
-                             f"<div style='color:{GREY};font-size:.85rem'>Weight by input: {gtxt}</div>")
+                      sorted(groups.items(), key=lambda kv: -kv[1]) if v >= 0.005)
+    _card("Why this answer",
+          f"<div style='font-size:.95rem'><b>{html.escape(dec.options[win])}</b> ({pw:.0%}) won over "
+          f"<b>{html.escape(dec.options[other])}</b> ({po:.0%}).</div>"
+          f"<div style='color:{GREY};font-size:.85rem;margin-top:.2rem'>Weight by input: {gtxt}</div>")
     names = [n for n, *_ in rs][::-1]
     vals = [c for _, _, c, _ in rs][::-1]
     shares = [sh for *_, sh in rs][::-1]
-    fig = go.Figure(go.Bar(x=vals, y=names, orientation="h",
-                           marker_color=[BLUE if v > 0 else RED for v in vals],
+    cw, co = option_colors(dec)[win], option_colors(dec)[other]
+    fig = go.Figure(go.Bar(x=vals, y=names, orientation="h", marker_color=[cw if v > 0 else co for v in vals],
                            text=[f"{s:.0%}" for s in shares], textposition="outside", cliponaxis=False,
                            hovertemplate="%{y}: %{text} of the weight<extra></extra>"))
     m = max([abs(v) for v in vals] + [0.1]) * 1.35
     fig.add_vline(x=0, line_color=GREY, line_width=1)
     fig.update_xaxes(range=[-m, m], showticklabels=False)
-    fig.add_annotation(x=-m, y=1.08, yref="paper", text=f"← {no}", showarrow=False, xanchor="left",
-                       font=dict(color=RED, size=12))
-    fig.add_annotation(x=m, y=1.08, yref="paper", text=f"{yes} →", showarrow=False, xanchor="right",
-                       font=dict(color=BLUE, size=12))
+    fig.add_annotation(x=-m, y=1.08, yref="paper", text=f"← {dec.options[other]}", showarrow=False,
+                       xanchor="left", font=dict(color=co, size=12))
+    fig.add_annotation(x=m, y=1.08, yref="paper", text=f"{dec.options[win]} →", showarrow=False,
+                       xanchor="right", font=dict(color=cw, size=12))
     chart(style(fig, "", 70 + 30 * len(rs)))
-    st.caption("Each bar is one reason: its direction shows which answer it pushes towards, the number its share "
-               "of the total weight in this answer." + ("" if exact else
+    st.caption("Each bar is one reason: its direction shows which of the two leading options it favours, the "
+               "number its share of the total weight." + ("" if exact else
                " Reasons come from a logistic regression trained on the same data as the chosen model."))
 
 
@@ -83,6 +105,7 @@ def view():
     # ---- 1 the question
     st.markdown("**1 · Your question**")
     dec = st.selectbox("Question", decs, format_func=lambda d: d.question, key="rp_dec")
+    choice_card(dec)
     c1, c2 = st.columns(2)
     inst = c1.selectbox("Commodity", eng["instruments"], key="rp_inst")
     px = prices.daily_panel(prices.load())[inst].dropna()
@@ -123,9 +146,11 @@ def view():
         f"<div style='margin:.15rem 0'><span style='color:{BLUE if d == 'bullish' else RED if d == 'bearish' else GREY}'>"
         f"■</span> {html.escape(t)} <span style='color:{GREY}'>— {html.escape(p)}</span></div>"
         for t, d, p in x["headlines"]) or f"<div style='color:{GREY}'>No new relevant news this period.</div>"
-    _card("Answer", f"<div style='font-size:1.15rem;margin:.2rem 0'><b>{html.escape(x['recommendation'])}</b></div>"
-                    f"<div style='color:{GREY}'>confidence {x['confidence']:.0%} · based on "
-                    f"{x['n_articles']} new article(s) and earlier news and prices</div>")
+    _card("Answer", f"<div style='font-size:1.15rem;margin:.2rem 0'><b>{html.escape(x['recommendation'])}</b>"
+                    f"{' · confident' if x['confident'] else ''}</div>"
+                    + option_bar(dec, x["probs"], int(x["answer"]))
+                    + f"<div style='color:{GREY};font-size:.85rem'>based on {x['n_articles']} new article(s) on "
+                      f"{inst} and earlier news and prices</div>")
     _reasons(dec, x, r.get("reasons_exact", True))
     _card("News behind it (■ blue = points up, red = points down)", heads)
 
@@ -143,7 +168,8 @@ def view():
     then = (f"The price {'fell' if x['outcome'] < 0 else 'rose'} {abs(x['outcome']):.1f}% over the next "
             f"{dec.horizon} {unit} (shaded).") if dec.outcome == "return" else \
         f"Volatility over the next {dec.horizon} {unit}: {x['outcome']:.0f}% (annualised)."
-    st.markdown(f"<div class='take'>{then} The answer was "
+    st.markdown(f"<div class='take'>{then} The right choice was <b>{html.escape(x['right_option'])}</b>; "
+                f"the system's answer was "
                 f"<b style='color:{GREEN if ok else RED}'>{'right' if ok else 'wrong'}</b>.</div>",
                 unsafe_allow_html=True)
 
@@ -153,9 +179,12 @@ def view():
     c[0].metric("With news", f"{r['hit']:.0%}", help=f"right {int(rows['correct'].sum())} of {n} times")
     nc = int(rows["confident"].sum())
     c[1].metric("When confident", f"{r['hit_confident']:.0%}" if nc else "–",
-                help=f"{nc} of {n} dates had a probability of at least 60% for its answer")
+                help=f"{nc} of {n} dates where the chosen option led the next one by at least 20 points")
     c[2].metric("Prices & season", f"{r['hit_price_only']:.0%}")
-    c[3].metric("Usual answer", f"{r['hit_majority']:.0%}")
+    c[3].metric("Usual answer", f"{r['hit_majority']:.0%}", help=f"Always '{r['usual_option']}'. Guessing among {dec.K} options: {1 / dec.K:.0%}")
+    st.caption(f"'Usual answer' always says '{r['usual_option']}', the most common right option while learning: it "
+               "can score well on plain hit rate by ignoring the other options. The verdict below uses balanced "
+               "accuracy, which gives every option equal weight.")
     p = px[px.index >= r["cutoff"] - pd.Timedelta(days=200)]
     fig = go.Figure()
     fig.add_vrect(x0=p.index[0], x1=r["cutoff"], fillcolor="#f2f2f0", line_width=0, layer="below")
@@ -177,7 +206,9 @@ def view():
             f"The last {dec.horizon} {unit} before the cutoff are left out, because their outcome was not "
             "known yet on that date. It is then frozen and asked at every later date, seeing only news "
             "published and prices observed up to that date — nothing from the future.\n\n"
-            "'When confident' counts only dates where the model gave its answer at least 60% probability. "
+            f"The model chooses among all {dec.K} options at once; the shares in the bar are its probabilities "
+            f"and add up to 100%. Guessing would be right {1 / dec.K:.0%} of the time. "
+            "'When confident' counts only dates where the chosen option led the next one by at least 20 points. "
             "'Prices & season' is the same kind of model using price history and time of year, without news; 'usual answer' always "
             "gives the answer that was most common while learning. Balanced accuracy averages the hit rate on "
             "both answers, so a system that always says the same thing scores 0.5. If the 95% interval "

@@ -77,16 +77,18 @@ def recommend(batch: pd.DataFrame, hist: pd.DataFrame, price_df: pd.DataFrame,
                 continue
             X = features(pn, rets[dec.freq].reindex(pn.index), inst, ws.msi(dec.freq, inst))
             x = X.reindex(columns=bundle["meta"]["features"]).ffill().iloc[[-1]].fillna(0)
-            p = float(bundle["model"].predict_proba(x.values)[0, 1])
-            conf = confidence(item["P"], item["best_model"], p)
-            base = float(item["P"]["y"].mean())
+            m = bundle["model"]
+            pv = np.zeros(dec.K)
+            pv[np.asarray(m.classes_, int)] = m.predict_proba(x.values)[0]
+            k = int(pv.argmax())
+            conf = confidence(item["P"], item["best_model"], pv)
             rows.append({"decision": dec.name, "instrument": inst, "question": dec.question,
-                         "p_condition": p,
-                         "recommendation": dec.action_if_true if p >= 0.5 else dec.action_if_false,
-                         "label_definition": dec.describe_label(),
+                         "probabilities": " · ".join(f"{o} {v:.0%}" for o, v in zip(dec.options, pv)),
+                         "recommendation": dec.options[k],
+                         "label_definition": dec.describe(),
                          "similar_past_predictions": conf["similar_past_predictions"],
                          "historical_hit_rate": conf["hit_rate"],
-                         "base_rate_of_answer": base if p >= 0.5 else 1 - base,
+                         "base_rate_of_answer": float((item["P"]["y"].values == k).mean()),
                          "hit_rate_95ci": (conf["ci_low"], conf["ci_high"])})
     drivers = []
     rel["abs_w"] = rel["weighted_signal"].abs()

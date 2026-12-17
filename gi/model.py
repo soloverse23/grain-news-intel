@@ -1,21 +1,24 @@
-"""Knowledge engine, part 2: one predictive model per (decision, instrument).
+"""Knowledge engine, part 2: one model per (decision, instrument) that chooses among the
+decision's options (two or three, see decisions.py).
 
-Features (known at the end of period t)
-  news:   MSI of the instrument (lags 0-2, sum over 4 periods), surprise z-score of MSI relative
-          to its trailing 26-period mean/sd, MSI from top-tier sources, MSI of all news, Risk
-          Index, coverage (articles incl. duplicates), signed category signals, GNI shares,
-          topic shares
-  prices: last return, momentum (4 periods), volatility (4 periods)
-Label     defined by the decision (decisions.py), daily or weekly.
+Features (known at the end of period t), in three groups
+  news_    MSI of the instrument and its recent history (weekly lags 0-2 and 4-period sum, or
+           daily lags 0-9 and 10-day sum), surprise relative to the trailing 26 periods, the
+           MSI recomputed with time-aware source weights (gi.signal), MSI of all news, Risk Index,
+           coverage, signed theme signals, GDELT volume and tone
+  px_      last change, short and long momentum, volatility, distance from the one-year mean
+  season_  two harmonics of the day of the year
+Label     index of the option whose outcome band the realised outcome falls into.
 Protocol  nested, purged walk-forward. Outer: expanding window, initial 104 weeks / 500 days,
           refit every 13 weeks / 60 days; the last h periods before each test block are purged.
           Inner: hyperparameters chosen on the outer training block only, by time-series
-          cross-validation (3 folds, gap h) minimising log-loss. All metrics are out-of-sample.
-Methods   news-based: logistic regression (L1/L2), gradient boosting, news rule (sign of MSI);
-          no-news baselines: majority class, momentum, price-only model (ablation, same protocol).
-Tests     paired moving-block bootstrap of the difference in balanced accuracy between the
-          selected news model and the best no-news baseline; Benjamini-Hochberg across all
-          decision x instrument pairs.
+          cross-validation (3 folds, gap h) minimising multinomial log-loss. Class weights are
+          balanced. All metrics are out-of-sample.
+Methods   news-based: multinomial logistic regression, gradient boosting, news only (ablation),
+          news rule (sign of the signal); no-news baselines: majority option, momentum,
+          prices & season (same model without news).
+Metrics   balanced accuracy (chance = 1 / number of options), accuracy of confident calls,
+          paired moving-block bootstrap against the best no-news baseline, Benjamini-Hochberg.
 """
 from __future__ import annotations
 
@@ -43,9 +46,10 @@ NEWS_RULE = "News rule (sign of signal)"
 NEWS_ONLY = "News only (ablation)"
 PRICE_SEASON = "Prices & season (no news)"
 BASELINES = ["Majority baseline", "Momentum baseline", PRICE_SEASON]
-CONF_BAND = 0.10   # a call is "confident" when |p - 0.5| >= CONF_BAND (fixed in advance)
+CONF_MARGIN = 0.20  # a call is "confident" when the chosen option leads the runner-up by >= 20 points
+                    # (two options: probability >= 60%); fixed in advance
 GRIDS = {
-    "Logistic regression": [{"l1_ratio": r, "alpha": a} for r in (0.0, 1.0) for a in (0.1, 1.0, 10.0)],
+    "Logistic regression": [{"l1_ratio": r, "alpha": a} for r in (0.0, 1.0) for a in (1.0, 10.0, 50.0, 200.0)],
     "Gradient boosting": [{"max_depth": d, "learning_rate": 0.05} for d in (2, 3)],
 }
 SCHEDULE = {"W": {"initial": 104, "min_initial": 52, "step": 13},
@@ -94,6 +98,10 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
     mu, sd = own.rolling(26, min_periods=8).mean(), own.rolling(26, min_periods=8).std()
     X["news_surprise"] = ((own - mu.shift(1)) / sd.shift(1).replace(0, np.nan)).fillna(0).clip(-5, 5)
     X["news_msi_w"] = own if msi_w is None else msi_w.reindex(panel.index).fillna(0)
+    for col, name in (("STCONF", "news_story_confirmed"), ("STDISP", "news_story_disputed"),
+                      ("STNEW", "news_story_new")):
+        v = panel.get(f"{col}_{instrument}", pd.Series(0.0, index=panel.index))
+        X[name] = v.rolling(5 if daily else 2, min_periods=1).sum()
     X["news_msi_all"] = panel["MSI_all"]
     X["news_risk"] = panel["RI"]
     X["news_coverage"] = np.log1p(panel["coverage"])
@@ -135,11 +143,23 @@ def outcome(dec: Decision, prices: pd.DataFrame, instrument: str, index: pd.Date
 
 
 def _label(dec: Decision, o: np.ndarray, train_o: np.ndarray) -> np.ndarray:
-    thr = dec.threshold if dec.outcome == "return" else np.nanpercentile(train_o, dec.threshold)
-    return (o < thr) if dec.op == "<" else (o > thr)
+    """Option index per period: the outcome band the realised outcome falls into."""
+    cuts = dec.cuts if dec.outcome == "return" else [np.nanpercentile(train_o, c) for c in dec.cuts]
+    return np.digitize(o, cuts).astype(int)
 
 
-def _tune(name: str, X: np.ndarray, y: np.ndarray, gap: int) -> dict:
+def _proba(m, X: np.ndarray, K: int) -> np.ndarray:
+    """Probabilities for all K options, also when an option never occurred in training."""
+    out = np.zeros((len(X), K))
+    out[:, np.asarray(m.classes_, int)] = m.predict_proba(X)
+    return out
+
+
+def _onehot(c, K: int) -> np.ndarray:
+    return np.eye(K)[np.asarray(c, int)]
+
+
+def _tune(name: str, X: np.ndarray, y: np.ndarray, gap: int, K: int = 2) -> dict:
     grid = GRIDS.get(name if name in GRIDS else "Logistic regression")
     if len(grid) == 1 or len(y) < 60:
         return grid[0]
@@ -149,22 +169,41 @@ def _tune(name: str, X: np.ndarray, y: np.ndarray, gap: int) -> dict:
         for tr, va in TimeSeriesSplit(n_splits=3, gap=gap).split(X):
             if len(set(y[tr])) < 2:
                 continue
-            p = _make(name, hp).fit(X[tr], y[tr]).predict_proba(X[va])[:, 1]
-            losses.append(log_loss(y[va], np.clip(p, 1e-4, 1 - 1e-4), labels=[0, 1]))
+            p = _proba(_make(name, hp).fit(X[tr], y[tr]), X[va], K)
+            losses.append(log_loss(y[va], np.clip(p, 1e-4, 1), labels=list(range(K))))
         if losses and np.mean(losses) < best_loss:
             best, best_loss = hp, float(np.mean(losses))
     return best
 
 
+# ---- prediction table: one column per method and option ("<method>#<k>")
+def probs(P: pd.DataFrame, name: str) -> np.ndarray:
+    cols = sorted([c for c in P.columns if c.startswith(name + "#")], key=lambda c: int(c.rsplit("#", 1)[1]))
+    return P[cols].values
+
+
+def pred(P: pd.DataFrame, name: str) -> np.ndarray:
+    return probs(P, name).argmax(1)
+
+
+def margin(pr: np.ndarray) -> np.ndarray:
+    """Lead of the chosen option over the runner-up."""
+    s = np.sort(pr, axis=1)
+    return s[:, -1] - s[:, -2]
+
+
+def methods(P: pd.DataFrame) -> list[str]:
+    return [m for m in ALL_METHODS if f"{m}#0" in P]
+
+
 def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True, msi_w_at=None):
     """Nested, purged, expanding-window walk-forward. `msi_w_at(cutoff)` returns the news signal
     weighted with source weights learned only from outcomes known before `cutoff`."""
-    D = X.join(o.rename("outcome")).dropna(subset=["outcome"])
-    D = D.dropna()
+    K = dec.K
+    D = X.join(o.rename("outcome")).dropna(subset=["outcome"]).dropna()
     feats = [c for c in D.columns if c != "outcome"]
     sets = {"Logistic regression": feats, "Gradient boosting": feats,
-            NEWS_ONLY: group_cols(feats, "news"),
-            "Prices & season (no news)": group_cols(feats, "price", "season")}
+            NEWS_ONLY: group_cols(feats, "news"), PRICE_SEASON: group_cols(feats, "price", "season")}
     O = D["outcome"].values
     h, sch = dec.horizon, SCHEDULE[dec.freq]
     initial = sch["initial"] if len(D) > sch["initial"] + 2 * sch["step"] else sch["min_initial"]
@@ -178,34 +217,38 @@ def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True
         Fall = D[feats].values.copy()
         if msi_w_at is not None:   # source weights from outcomes known before the test block
             Fall[:, wi] = msi_w_at(D.index[start]).reindex(D.index).fillna(0).values
-        y_tr = _label(dec, O[:tr_end], O[:tr_end]).astype(int)
-        y_te = _label(dec, O[te], O[:tr_end]).astype(int)
-        b = {"t": D.index[te], "y": y_te, "outcome": O[te]}
+        y_tr = _label(dec, O[:tr_end], O[:tr_end])
+        y_te = _label(dec, O[te], O[:tr_end])
+        n = len(y_te)
+        prior = np.bincount(y_tr, minlength=K) / len(y_tr)
+        pr = {}
         for name, cols in sets.items():
             idx = [feats.index(c) for c in cols]
-            Ftr, Fte = Fall[:tr_end][:, idx], Fall[te][:, idx]
             if len(set(y_tr)) < 2 or not idx:
-                b[name] = np.full(len(y_te), y_tr.mean())
+                pr[name] = np.tile(prior, (n, 1))
                 continue
+            Ftr, Fte = Fall[:tr_end][:, idx], Fall[te][:, idx]
             kind = "Gradient boosting" if name == "Gradient boosting" else "Logistic regression"
             if tune and (bno % 2 == 0 or name not in hps):   # re-tune every second block
-                hps[name] = _tune(kind, Ftr, y_tr, h)
+                hps[name] = _tune(kind, Ftr, y_tr, h, K)
             hp = hps.get(name, {})
             chosen.append({"model": name, "block_start": str(D.index[start].date()), **hp})
-            b[name] = _make(kind, hp).fit(Ftr, y_tr).predict_proba(Fte)[:, 1]
-        major = float(y_tr.mean() >= 0.5)
-        b["Majority baseline"] = np.full(len(y_te), major)
-        up = D["px_ret_l0"].values[te] > 0
-        msi = D["news_msi_sum10" if dec.freq == "D" else "news_msi"].values[te]
-        news_up = np.where(msi > 0, 1.0, np.where(msi < 0, 0.0, np.nan))
+            pr[name] = _proba(_make(kind, hp).fit(Ftr, y_tr), Fte, K)
+        major = int(prior.argmax())
+        pr["Majority baseline"] = _onehot(np.full(n, major), K)
         if dec.outcome == "return":
-            mom, news = (up, news_up) if dec.op == ">" else (~up, 1 - news_up)
+            r0 = D["px_ret_l0"].values[te]
+            msi = D["news_msi_sum10" if dec.freq == "D" else "news_msi"].values[te]
+            pr["Momentum baseline"] = _onehot(np.where(r0 > 0, K - 1, 0), K)
+            pr[NEWS_RULE] = _onehot(np.where(msi > 0, K - 1, np.where(msi < 0, 0, major)), K)
         else:
-            mom = D["px_vol"].values[te] > np.nanpercentile(D["px_vol"].values[:tr_end], dec.threshold)
-            news = (D["news_risk"].values[te] > np.nanpercentile(D["news_risk"].values[:tr_end],
-                                                                 dec.threshold)).astype(float)
-        b["Momentum baseline"] = np.asarray(mom, dtype=float)
-        b[NEWS_RULE] = np.where(np.isnan(news), major, news)
+            v, ri = D["px_vol"].values, D["news_risk"].values
+            pr["Momentum baseline"] = _onehot(np.digitize(v[te], [np.nanpercentile(v[:tr_end], c) for c in dec.cuts]), K)
+            pr[NEWS_RULE] = _onehot(np.digitize(ri[te], [np.nanpercentile(ri[:tr_end], c) for c in dec.cuts]), K)
+        b = {"t": D.index[te], "y": y_te, "outcome": O[te]}
+        for name, m in pr.items():
+            for k in range(K):
+                b[f"{name}#{k}"] = m[:, k]
         blocks.append(pd.DataFrame(b))
     if not blocks:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
@@ -216,26 +259,36 @@ def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True
 ALL_METHODS = MODELS + [NEWS_ONLY, NEWS_RULE] + BASELINES
 
 
+def _auc(y: np.ndarray, pr: np.ndarray) -> float:
+    K = pr.shape[1]
+    if len(set(y)) < 2 or len(np.unique(np.round(pr, 6))) <= 2:
+        return np.nan
+    try:
+        if K == 2:
+            return float(roc_auc_score(y, pr[:, 1]))
+        if len(set(y)) < K:
+            return np.nan
+        return float(roc_auc_score(y, pr / pr.sum(1, keepdims=True), multi_class="ovr", labels=list(range(K))))
+    except ValueError:
+        return np.nan
+
+
 def evaluate(P: pd.DataFrame) -> pd.DataFrame:
     rows = []
     y = P["y"].values
-    for name in [m for m in ALL_METHODS if m in P]:
-        p = P[name].values
-        hard = (p >= 0.5).astype(int)
-        act, no = P["outcome"].values[hard == 1], P["outcome"].values[hard == 0]
-        conf = np.abs(p - 0.5) >= CONF_BAND
+    for name in methods(P):
+        pr = probs(P, name)
+        K = pr.shape[1]
+        hard = pr.argmax(1)
+        conf = margin(pr) >= CONF_MARGIN
         rows.append({
-            "model": name, "uses_news": name not in BASELINES, "n": len(P), "base_rate": y.mean(),
+            "model": name, "uses_news": name not in BASELINES, "n": len(P), "options": K, "chance": 1 / K,
             "accuracy": accuracy_score(y, hard), "balanced_accuracy": balanced_accuracy_score(y, hard),
-            "precision": precision_score(y, hard, zero_division=0), "recall": recall_score(y, hard, zero_division=0),
-            "f1": f1_score(y, hard, zero_division=0),
-            "auc": roc_auc_score(y, p) if len(set(y)) > 1 and len(set(np.round(p, 6))) > 2 else np.nan,
-            "brier": brier_score_loss(y, np.clip(p, 0, 1)),
+            "macro_f1": f1_score(y, hard, average="macro", labels=list(range(K)), zero_division=0),
+            "auc": _auc(y, pr),
+            "brier": float(np.mean(((pr - _onehot(y, K)) ** 2).sum(1))),
             "confident_share": float(conf.mean()),
             "confident_accuracy": float((hard[conf] == y[conf]).mean()) if conf.any() else np.nan,
-            "periods_action": int(hard.sum()),
-            "mean_outcome_action": float(np.mean(act)) if len(act) else np.nan,
-            "mean_outcome_no_action": float(np.mean(no)) if len(no) else np.nan,
         })
     return pd.DataFrame(rows)
 
@@ -249,7 +302,8 @@ def paired_test(P: pd.DataFrame, model: str, baseline: str, n: int = 1000, block
     """H0: balanced accuracy(model) <= balanced accuracy(baseline). Moving-block bootstrap of the
     paired difference; one-sided p-value from the centred bootstrap distribution."""
     rng = np.random.default_rng(seed)
-    y, a, b = P["y"].values, (P[model].values >= 0.5).astype(int), (P[baseline].values >= 0.5).astype(int)
+    y = P["y"].values
+    a, b = pred(P, model), pred(P, baseline)
     T = len(y)
     if T < 3 * block or len(set(y)) < 2:
         return {"diff": np.nan, "ci_low": np.nan, "ci_high": np.nan, "p_value": np.nan}
@@ -279,19 +333,19 @@ def benjamini_hochberg(p: pd.Series) -> pd.Series:
 
 def block_bootstrap_ci(P: pd.DataFrame, model: str, n: int = 500, block: int = 4, seed: int = 0) -> dict:
     rng = np.random.default_rng(seed)
-    y, p = P["y"].values, P[model].values
+    y, pr = P["y"].values, probs(P, model)
     T = len(y)
     if T < 2 * block:
         return {}
     accs, aucs = [], []
     for _ in range(n):
         idx = _blocks(T, block, rng)
-        yy, pp = y[idx], p[idx]
-        if len(set(yy)) < 2:
+        if len(set(y[idx])) < 2:
             continue
-        accs.append(balanced_accuracy_score(yy, (pp >= 0.5).astype(int)))
-        if len(set(np.round(pp, 6))) > 2:
-            aucs.append(roc_auc_score(yy, pp))
+        accs.append(balanced_accuracy_score(y[idx], pr[idx].argmax(1)))
+        a = _auc(y[idx], pr[idx])
+        if np.isfinite(a):
+            aucs.append(a)
     out = {"bal_acc_ci": (float(np.percentile(accs, 2.5)), float(np.percentile(accs, 97.5)))}
     if aucs:
         out["auc_ci"] = (float(np.percentile(aucs, 2.5)), float(np.percentile(aucs, 97.5)))
@@ -307,22 +361,27 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (c - h, c + h)
 
 
-def confidence(P: pd.DataFrame, model: str, p_now: float, width: float = 0.1) -> dict:
-    p = P[model].values
-    side = p_now >= 0.5
-    m = (np.abs(p - p_now) <= width) & ((p >= 0.5) == side)
+def confidence(P: pd.DataFrame, model: str, p_now, width: float = 0.1) -> dict:
+    """Empirical reliability of an answer: among past out-of-sample predictions that chose the
+    same option with a similar probability (+-width), the share that was right."""
+    p_now = np.asarray(p_now, float)
+    pr = probs(P, model)
+    k, top = int(p_now.argmax()), float(p_now.max())
+    m = (pr.argmax(1) == k) & (np.abs(pr.max(1) - top) <= width)
     n = int(m.sum())
-    k = int(((P["y"].values[m] == 1) == side).sum())
-    lo, hi = wilson(k, n)
-    return {"similar_past_predictions": n, "hit_rate": k / n if n else np.nan, "ci_low": lo, "ci_high": hi}
+    hits = int((P["y"].values[m] == k).sum())
+    lo, hi = wilson(hits, n)
+    return {"similar_past_predictions": n, "hit_rate": hits / n if n else np.nan, "ci_low": lo, "ci_high": hi}
 
 
 def calibration_table(P: pd.DataFrame, model: str, bins: int = 5) -> pd.DataFrame:
-    edges = np.linspace(0, 1, bins + 1)
-    b = np.clip(np.digitize(P[model].values, edges) - 1, 0, bins - 1)
-    return pd.DataFrame([{"prob_bin": f"{edges[i]:.1f}-{edges[i + 1]:.1f}", "n": int((b == i).sum()),
-                          "mean_predicted": float(P[model].values[b == i].mean()),
-                          "observed_frequency": float(P["y"].values[b == i].mean())}
+    """Reliability of the chosen option: its probability vs. how often it was right."""
+    pr = probs(P, model)
+    top, ok = pr.max(1), (pr.argmax(1) == P["y"].values)
+    edges = np.linspace(1 / pr.shape[1], 1, bins + 1)
+    b = np.clip(np.digitize(top, edges) - 1, 0, bins - 1)
+    return pd.DataFrame([{"prob_bin": f"{edges[i]:.2f}-{edges[i + 1]:.2f}", "n": int((b == i).sum()),
+                          "mean_predicted": float(top[b == i].mean()), "observed_frequency": float(ok[b == i].mean())}
                          for i in range(bins) if (b == i).any()])
 
 
@@ -330,18 +389,21 @@ def fit_final(dec: Decision, X: pd.DataFrame, o: pd.Series, instrument: str, nam
     D = X.join(o.rename("outcome")).dropna()
     feats = [c for c in D.columns if c != "outcome"]
     O = D["outcome"].values
-    y = _label(dec, O, O).astype(int)
-    hp = _tune(name, D[feats].values, y, dec.horizon)
+    y = _label(dec, O, O)
+    hp = _tune(name, D[feats].values, y, dec.horizon, dec.K)
     m = _make(name, hp).fit(D[feats].values, y)
-    thr = dec.threshold if dec.outcome == "return" else float(np.nanpercentile(O, dec.threshold))
+    cuts = dec.cuts if dec.outcome == "return" else [float(np.nanpercentile(O, c)) for c in dec.cuts]
     imp = None
     if name == "Logistic regression":
-        imp = pd.DataFrame({"feature": feats, "std_coefficient": m[-1].coef_[0]}).sort_values(
+        c = m[-1].coef_
+        # positive: pushes towards the option of the highest outcome band (e.g. buy), negative: lowest
+        imp = pd.DataFrame({"feature": feats, "std_coefficient": c[0] if len(c) == 1 else c[-1] - c[0]}).sort_values(
             "std_coefficient", key=np.abs, ascending=False)
     meta = {"decision": dec.key, "instrument": instrument, "model": name, "hyperparameters": hp,
-            "features": feats, "label_threshold_value": thr, "train_start": str(D.index.min().date()),
+            "features": feats, "options": dec.options, "cut_values": cuts, "train_start": str(D.index.min().date()),
             "train_end": str(D.index.max().date()), "n": len(D), "freq": dec.freq,
-            "base_rate": float(y.mean()), "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "option_shares": (np.bincount(y, minlength=dec.K) / len(y)).round(4).tolist(),
+            "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     stem = f"{dec.key}__{instrument}"
     joblib.dump({"model": m, "meta": meta}, model_dir() / f"{stem}.joblib")
     (model_dir() / f"{stem}.json").write_text(json.dumps(meta, indent=2))
@@ -354,13 +416,13 @@ def load_model(dec_key: str, instrument: str):
 
 
 def seller_simulation(P: pd.DataFrame, model: str, ret: pd.Series, cap: int = 4) -> dict:
-    """One unit produced per period; sell all stock when the model says 'sell now' or storage
-    is full; prices at decision time. Compared with selling every period."""
+    """One unit produced per period; all stock is sold when the model chooses the option of the
+    lowest outcome band (price falls) or storage is full. Compared with selling every period."""
     px = np.exp(ret.fillna(0).cumsum()).reindex(P.index)
-    p, inv, val, q = P[model].values, 0, 0.0, 0
+    a, inv, val, q = pred(P, model), 0, 0.0, 0
     for i, price in enumerate(px.values):
         inv += 1
-        if p[i] >= 0.5 or inv >= cap or i == len(px) - 1:
+        if a[i] == 0 or inv >= cap or i == len(px) - 1:
             val += inv * price
             q += inv
             inv = 0
@@ -369,15 +431,17 @@ def seller_simulation(P: pd.DataFrame, model: str, ret: pd.Series, cap: int = 4)
 
 
 def buyer_simulation(P: pd.DataFrame, model: str, ret: pd.Series, cap: int = 4) -> dict:
-    """One unit needed per period; when the model says 'buy now' stock is filled to `cap`."""
+    """One unit needed per period; stock is filled to `cap` when the model chooses the option of
+    the highest outcome band (price rises)."""
     px = np.exp(ret.fillna(0).cumsum()).reindex(P.index)
-    p, stock, val, q = P[model].values, 0, 0.0, 0
+    a, stock, val, q = pred(P, model), 0, 0.0, 0
+    K = probs(P, model).shape[1]
     for i, price in enumerate(px.values):
         if stock == 0:
             val += price
             q += 1
             stock = 1
-        if p[i] >= 0.5 and stock < cap:
+        if a[i] == K - 1 and stock < cap:
             val += (cap - stock) * price
             q += cap - stock
             stock = cap

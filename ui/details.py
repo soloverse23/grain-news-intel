@@ -364,8 +364,8 @@ elif page == "6  Market evidence":
 # ============================================================================ 7 Decisions
 elif page == "7  Decision models":
     st.title("Decision models")
-    method("Each decision is a binary question linked to an observable market outcome over a horizon "
-           "(label = 1 if the condition holds). Features at the end of week w: instrument MSI (lags 0-2), "
+    method("Each decision is a question with two or three options; each option is tied to a band of an "
+           "observable market outcome over a horizon, and one model chooses among all options. Features at the end of week w: instrument MSI (lags 0-2), "
            "MSI of all news, RI, GNI shares, article count, last return, 4-week momentum and volatility.\n\n"
            "Purged expanding-window walk-forward: 52 initial weeks, refit every 4 weeks, the last h weeks "
            "before each test block removed from training. All metrics are out-of-sample.\n\n"
@@ -374,8 +374,8 @@ elif page == "7  Decision models":
            "protocol). Economic value: mean realised outcome when the model recommends the action vs. when "
            "it does not (Welch t-test). Confidence intervals: moving-block bootstrap (block 4 weeks).")
     decs = load_all()
-    table(pd.DataFrame([{"decision": d.name, "question": d.question, "label = 1 if": d.describe_label(),
-                         "action if 1": d.action_if_true, "action if 0": d.action_if_false,
+    table(pd.DataFrame([{"decision": d.name, "question": d.question, "options": " / ".join(d.options),
+                         "option is right if": d.describe(),
                          "type": "custom" if d.custom else "core"} for d in decs]))
     with st.expander("Add a decision"):
         c1, c2 = st.columns(2)
@@ -391,7 +391,9 @@ elif page == "7  Decision models":
         a1, a0 = c1.text_input("Action if condition holds"), c2.text_input("Action otherwise")
         if st.button("Save decision") and name and a1 and a0:
             key = "custom_" + "".join(ch for ch in name.lower() if ch.isalnum())[:20]
-            save_custom(Decision(key, name, q or name, "Custom", oc, op, th, int(hz), a1, a0, "User-defined.", freq=fq))
+            save_custom(Decision(key=key, name=name, question=q or name, area="Custom", outcome=oc,
+                                 horizon=int(hz), rationale="User-defined.", freq=fq, op=op, threshold=th,
+                                 action_if_true=a1, action_if_false=a0))
             st.success("Saved. Re-train the engine to include it.")
         cust = [d for d in decs if d.custom]
         if cust:
@@ -420,7 +422,7 @@ elif page == "7  Decision models":
     ci = it["ci"]
     c2.metric("Balanced accuracy 95% CI", f"[{ci['bal_acc_ci'][0]:.2f}, {ci['bal_acc_ci'][1]:.2f}]" if ci else "n/a")
     c3.metric("AUC 95% CI", f"[{ci['auc_ci'][0]:.2f}, {ci['auc_ci'][1]:.2f}]" if ci.get("auc_ci") else "n/a")
-    table(it["metrics"].drop(columns=["welch_t"]))
+    table(it["metrics"].drop(columns=["welch_t"], errors="ignore"))
     c1, c2 = st.columns(2)
     c1.markdown("Calibration")
     c1.plotly_chart(charts.calibration(it["calibration"]), width="stretch")
@@ -440,8 +442,9 @@ elif page == "8  New articles":
     st.title("New articles")
     method("The new batch passes through the same cleaning, relevance screening and extraction as the "
            "historical corpus, without being added to it. Its signals are appended to the latest week and "
-           "every trained decision model returns P(condition). Confidence is empirical: among the model's "
-           "past out-of-sample predictions with a similar probability (±0.10, same side of 0.5), the share "
+           "every trained decision model returns a probability for each option. Confidence is empirical: among "
+           "the model's past out-of-sample predictions choosing the same option with a similar probability "
+           "(±0.10), the share "
            "that was correct, with a Wilson 95% interval, shown next to the base rate of the same answer.")
     eng = engine.load_engine()
     if eng is None or not store.exists("extraction"):
@@ -476,7 +479,7 @@ elif page == "8  New articles":
         rec = r["recommendations"]
         if len(rec):
             rec["hit_rate_95ci"] = rec["hit_rate_95ci"].map(lambda c: f"[{c[0]:.2f}, {c[1]:.2f}]")
-            table(rec[["decision", "instrument", "p_condition", "recommendation", "historical_hit_rate",
+            table(rec[["decision", "instrument", "recommendation", "probabilities", "historical_hit_rate",
                        "hit_rate_95ci", "base_rate_of_answer", "similar_past_predictions", "label_definition"]])
             st.caption("Hit rate above the base rate of the same answer indicates information beyond "
                        "always giving the usual answer.")

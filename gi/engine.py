@@ -10,7 +10,7 @@ from . import signal as newsig
 from .config import INSTRUMENT_FOR_COMMODITY, ds_dir
 from .decisions import load_all
 from .indicators import base_frame, panel
-from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_SEASON, benjamini_hochberg, block_bootstrap_ci, buyer_simulation,
+from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_SEASON, benjamini_hochberg, block_bootstrap_ci, 
                     calibration_table, features, fit_final, outcome, paired_test, returns,
                     seller_simulation, walk_forward)
 
@@ -103,9 +103,14 @@ def _gdelt_panel(freq: str) -> pd.DataFrame:
 
 def panels(weighted: bool = True) -> tuple[pd.DataFrame, dict]:
     d, _ = frames(weighted)
+    ev = newsig.story_events(d, None) if len(d) else None
     out = {}
     for f in ("W", "D"):
         pn = panel(d, f)
+        if ev is not None:
+            sp = newsig.story_panel(ev, f)
+            pn = pn.join(sp, how="left")
+            pn[sp.columns] = pn[sp.columns].fillna(0)
         g = _gdelt_panel(f)
         if len(g):
             pn = pn.join(g, how="left")
@@ -209,10 +214,8 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
             item["importance"] = item.get("importance", fit["importance"])
             item["meta"] = fit["meta"]
             r = rets[dec.freq][inst]
-            if dec.key in ("sell_timing", "sell_week"):
+            if dec.key in ("week_trade", "month_sales"):
                 item["simulation"] = seller_simulation(P, best, r)
-            elif dec.key in ("buy_week", "buy_timing"):
-                item["simulation"] = buyer_simulation(P, best, r)
             res["decisions"][(dec.key, inst)] = item
     keys = list(res["decisions"])
     for field in ("test_vs_baseline", "test_rule_vs_baseline"):
@@ -245,15 +248,15 @@ def summary_table(res: dict) -> pd.DataFrame:
     for (k, inst), it in res["decisions"].items():
         m = it["metrics"].set_index("model")
         b, t, tr = m.loc[it["best_model"]], it["test_vs_baseline"], it["test_rule_vs_baseline"]
-        rows.append({"decision": names.get(k, k), "instrument": inst, "freq": it.get("freq", "W"),
+        g = lambda name: m.loc[name, "balanced_accuracy"] if name in m.index else np.nan  # noqa: E731
+        rows.append({"decision": names.get(k, k), "key": k, "instrument": inst, "freq": it.get("freq", "W"),
+                     "options": int(b["options"]), "chance": b["chance"],
                      "n": int(b["n"]), "news_model": it["best_model"], "bal_acc": b["balanced_accuracy"],
-                     "auc": b["auc"], "news_rule_bal_acc": m.loc[NEWS_RULE, "balanced_accuracy"],
-                     "best_no_news": it["best_baseline"], "no_news_bal_acc": m.loc[it["best_baseline"], "balanced_accuracy"],
-                     "bal_acc_95ci": it["ci"].get("bal_acc_ci", (np.nan, np.nan)),
-                     "news_only_bal_acc": m.loc[NEWS_ONLY, "balanced_accuracy"] if NEWS_ONLY in m.index else np.nan,
-                     "price_season_bal_acc": m.loc[PRICE_SEASON, "balanced_accuracy"] if PRICE_SEASON in m.index else np.nan,
+                     "auc": b["auc"], "news_rule_bal_acc": g(NEWS_RULE),
+                     "best_no_news": it["best_baseline"], "no_news_bal_acc": g(it["best_baseline"]),
+                     "news_only_bal_acc": g(NEWS_ONLY), "price_season_bal_acc": g(PRICE_SEASON),
                      "confident_share": b["confident_share"], "confident_accuracy": b["confident_accuracy"],
+                     "bal_acc_95ci": it["ci"].get("bal_acc_ci", (np.nan, np.nan)),
                      "diff_model": t["diff"], "q_model": t.get("q_value"),
-                     "diff_rule": tr["diff"], "q_rule": tr.get("q_value"),
-                     "outcome_if_action": b["mean_outcome_action"], "outcome_if_no_action": b["mean_outcome_no_action"]})
+                     "diff_rule": tr["diff"], "q_rule": tr.get("q_value")})
     return pd.DataFrame(rows)

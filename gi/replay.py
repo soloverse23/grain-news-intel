@@ -13,10 +13,11 @@ import pandas as pd
 
 from .config import INSTRUMENT_FOR_COMMODITY
 from .decisions import Decision
-from .model import CONF_BAND, _label, _make, _tune, features, group_cols, outcome, paired_test
+from .model import CONF_MARGIN, _label, _make, _onehot, _proba, _tune, features, group_cols, margin, outcome, paired_test
 
 
-_REASONS = [("news_msi_w", "News from reliable sources"), ("news_surprise", "Unexpected news"),
+_REASONS = [("news_msi_w", "News from reliable sources"), ("news_story_confirmed", "Stories confirmed by a 2nd source"),
+            ("news_story_disputed", "Stories disputed"), ("news_story_new", "New stories"), ("news_surprise", "Unexpected news"),
             ("news_msi_all", "News on all grains"), ("news_risk", "Risk news"), ("news_coverage", "Media attention"),
             ("news_gdelt_vol", "Media attention"), ("news_gdelt_tone", "Global media tone"),
             ("news_msi", "News on this commodity"),
@@ -36,18 +37,33 @@ def reason_of(feature: str) -> tuple[str, str]:
     return feature, group
 
 
-def explain(lr, F: np.ndarray, feats: list[str], top: int = 7) -> list[list]:
-    """Per row: the reasons behind the answer. Each feature contributes coef * standardised value
-    to the log-odds of 'yes'; contributions are summed per reason. Returns, per row, a list of
+def _logit_dir(lr, win: int, other: int) -> np.ndarray:
+    """Coefficient vector of the log-odds 'winner vs runner-up' (standardised features)."""
+    c, cls = lr[-1].coef_, list(np.asarray(lr[-1].classes_, int))
+    if len(c) == 1:                          # binary: coef is the log-odds of class 1 vs class 0
+        return c[0] if win == cls[1] else -c[0]
+    if win not in cls or other not in cls:
+        return np.zeros(c.shape[1])
+    return c[cls.index(win)] - c[cls.index(other)]
+
+
+def explain(lr, F: np.ndarray, feats: list[str], win: np.ndarray, other: np.ndarray, top: int = 7) -> list[list]:
+    """Per row: the reasons behind choosing the winning option over the runner-up. Each feature adds
+    (coef_win - coef_runner-up) x standardised value to the log-odds between the two; contributions
+    are summed per readable reason. Positive: supports the winner. Returns per row a list of
     [reason, group, contribution, share of total weight], largest first; the rest is 'Other'."""
-    z = lr[0].transform(F) * lr[-1].coef_[0]
+    Z = lr[0].transform(F)
     names = [reason_of(f) for f in feats]
     labels = list(dict.fromkeys(names))
-    M = np.zeros((len(F), len(labels)))
+    G = np.zeros((len(feats), len(labels)))
     for j, n in enumerate(names):
-        M[:, labels.index(n)] += z[:, j]
-    out = []
-    for row in M:
+        G[j, labels.index(n)] = 1
+    out, gout = [], []
+    gidx = {g: [k for k, (_, gg) in enumerate(labels) if gg == g] for g in GROUP_NAMES}
+    for i in range(len(F)):
+        row = (Z[i] * _logit_dir(lr, int(win[i]), int(other[i]))) @ G
+        tot0 = np.abs(row).sum() or 1.0
+        gout.append({g: round(float(np.abs(row[ix]).sum() / tot0), 3) for g, ix in gidx.items()})
         tot = np.abs(row).sum() or 1.0
         order = np.argsort(-np.abs(row))
         items = [[labels[k][0], labels[k][1], round(float(row[k]), 3), round(float(abs(row[k]) / tot), 3)]
@@ -56,13 +72,14 @@ def explain(lr, F: np.ndarray, feats: list[str], top: int = 7) -> list[list]:
         if len(rest) and np.abs(rest).sum() > 0:
             items.append(["Other", "", round(float(rest.sum()), 3), round(float(np.abs(rest).sum() / tot), 3)])
         out.append(items)
-    return out
+    return out, gout
 
 
 def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, panel: pd.DataFrame,
         ret: pd.DataFrame, prices: pd.DataFrame, model_name: str = "Logistic regression",
         n_headlines: int = 3, msi_w: pd.Series | None = None) -> dict:
     """msi_w: news signal weighted by source track records known at the cutoff."""
+    K = dec.K
     X = features(panel, ret, instrument, msi_w)
     o = outcome(dec, prices, instrument, X.index)
     D = X.join(o.rename("outcome")).dropna()
@@ -72,34 +89,38 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     if tr_end < 30 or cut >= len(D) - 5:
         return {"error": "Too few periods on one side of the cutoff."}
     O, F = D["outcome"].values, D[feats].values
-    y_tr = _label(dec, O[:tr_end], O[:tr_end]).astype(int)
-    y_te = _label(dec, O[cut:], O[:tr_end]).astype(int)
+    y_tr = _label(dec, O[:tr_end], O[:tr_end])
+    y_te = _label(dec, O[cut:], O[:tr_end])
     if len(set(y_tr)) < 2:
-        return {"error": "Training labels contain one class only."}
-    hp = _tune(model_name, F[:tr_end], y_tr, dec.horizon)
+        return {"error": "Training labels contain one option only."}
+    hp = _tune(model_name, F[:tr_end], y_tr, dec.horizon, K)
     m = _make(model_name, hp).fit(F[:tr_end], y_tr)
-    p = m.predict_proba(F[cut:])[:, 1]
+    pr = _proba(m, F[cut:], K)
+    pf = [feats.index(c) for c in group_cols(feats, "price", "season")]
+    hp0 = _tune("Logistic regression", F[:tr_end][:, pf], y_tr, dec.horizon, K)
+    p0 = _proba(_make("Logistic regression", hp0).fit(F[:tr_end][:, pf], y_tr), F[cut:][:, pf], K)
+    major = int(np.bincount(y_tr, minlength=K).argmax())
+
+    order = np.argsort(-pr, axis=1)
+    win, other = order[:, 0], order[:, 1]
     # reasons: exact for logistic regression; for boosting, a logistic regression on the same data
     lr = m if model_name == "Logistic regression" else _make(
-        "Logistic regression", _tune("Logistic regression", F[:tr_end], y_tr, dec.horizon)).fit(F[:tr_end], y_tr)
-    reasons = explain(lr, F[cut:], feats)
-    pf = [feats.index(c) for c in group_cols(feats, "price", "season")]
-    hp0 = _tune("Logistic regression", F[:tr_end][:, pf], y_tr, dec.horizon)
-    p0 = _make("Logistic regression", hp0).fit(F[:tr_end][:, pf], y_tr).predict_proba(F[cut:][:, pf])[:, 1]
-    major = float(y_tr.mean() >= 0.5)
+        "Logistic regression", _tune("Logistic regression", F[:tr_end], y_tr, dec.horizon, K)).fit(F[:tr_end], y_tr)
+    reasons, gshares = explain(lr, F[cut:], feats, win, other)
 
     t = D.index[cut:]
-    rows = pd.DataFrame({"period": t, "p": p, "y": y_te, "outcome": O[cut:],
-                         "price_only": p0, "majority": major})
-    rows["answer"] = (rows["p"] >= 0.5).astype(int)
-    rows["recommendation"] = np.where(rows["answer"] == 1, dec.action_if_true, dec.action_if_false)
-    rows["confidence"] = np.where(rows["answer"] == 1, rows["p"], 1 - rows["p"])
+    rows = pd.DataFrame({"period": t, "y": y_te, "outcome": O[cut:], "answer": win, "runner_up": other})
+    rows["probs"] = [list(map(float, v)) for v in pr]
+    rows["recommendation"] = [dec.options[k] for k in win]
+    rows["right_option"] = [dec.options[k] for k in y_te]
+    rows["confidence"] = pr.max(1)
     rows["correct"] = rows["answer"] == rows["y"]
-    rows["price_only_correct"] = (rows["price_only"] >= 0.5).astype(int) == rows["y"]
-    rows["majority_correct"] = int(major) == rows["y"]
+    rows["price_only_correct"] = p0.argmax(1) == y_te
+    rows["majority_correct"] = y_te == major
     rows["msi"] = D["news_msi_w"].values[cut:]
     rows["reasons"] = reasons
-    rows["confident"] = np.abs(rows["p"] - 0.5) >= CONF_BAND
+    rows["groups"] = gshares
+    rows["confident"] = margin(pr) >= CONF_MARGIN
 
     # headlines of each period, strongest weighted signal first (only those published by then)
     s = d.copy()
@@ -116,8 +137,10 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     rows["headlines"] = rows["period"].map(heads).apply(lambda v: v if isinstance(v, list) else [])
     rows["n_articles"] = rows["period"].map(counts).fillna(0).astype(int)
 
-    P = pd.DataFrame({"y": rows["y"].values, "model": rows["p"].values,
-                      "price_only": rows["price_only"].values, "majority": rows["majority"].values})
+    P = pd.DataFrame({"y": y_te})
+    for name, mat in (("model", pr), ("price_only", p0), ("majority", _onehot(np.full(len(t), major), K))):
+        for k in range(K):
+            P[f"{name}#{k}"] = mat[:, k]
     block = 4 if dec.freq == "W" else 10
     best_base = "price_only" if rows["price_only_correct"].mean() >= rows["majority_correct"].mean() else "majority"
     test = paired_test(P, "model", best_base, block=block)
@@ -126,8 +149,9 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
             "hit": rows["correct"].mean(), "confident_share": rows["confident"].mean(),
             "hit_confident": rows.loc[rows["confident"], "correct"].mean() if rows["confident"].any() else np.nan,
             "hit_price_only": rows["price_only_correct"].mean(),
-            "hit_majority": rows["majority_correct"].mean(), "best_baseline": best_base,
-            "test": test, "reasons_exact": model_name == "Logistic regression", "base_rate": float(y_te.mean()), "series": D.index}
+            "hit_majority": rows["majority_correct"].mean(), "best_baseline": best_base, "chance": 1 / K,
+            "usual_option": dec.options[major],
+            "test": test, "reasons_exact": model_name == "Logistic regression", "series": D.index}
 
 
 def verdict(r: dict) -> str:

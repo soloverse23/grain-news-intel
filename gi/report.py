@@ -160,8 +160,8 @@ def academic_html(demo: bool = False) -> str:
                    "outcome. Models are evaluated in a purged expanding-window walk-forward design; all figures "
                    "are out-of-sample. News-based methods are compared with no-news baselines, including a "
                    "price-only model estimated under the same protocol (ablation).</p>")
-        dd = pd.DataFrame([{"decision": x.name, "question": x.question, "label (=1 if)": x.describe_label(),
-                            "action if 1": x.action_if_true, "action if 0": x.action_if_false} for x in load_all()])
+        dd = pd.DataFrame([{"decision": x.name, "question": x.question, "options": " / ".join(x.options),
+                            "option is right if": x.describe()} for x in load_all()])
         out.append(t(dd, "Decision definitions."))
         st = summary_table(eng)
         st["bal_acc_95ci"] = st["bal_acc_95ci"].map(lambda c: f"[{c[0]:.2f}, {c[1]:.2f}]")
