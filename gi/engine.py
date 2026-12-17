@@ -6,15 +6,19 @@ import numpy as np
 import pandas as pd
 
 from . import analysis, extract, prices, refine, sources, store
-from .config import INSTRUMENT_FOR_COMMODITY, MODEL_DIR, WORKSPACE
+from .config import INSTRUMENT_FOR_COMMODITY, ds_dir
 from .decisions import load_all
 from .indicators import base_frame, panel
 from .model import (BASELINES, MODELS, NEWS_RULE, benjamini_hochberg, block_bootstrap_ci, buyer_simulation,
                     calibration_table, features, fit_final, outcome, paired_test, returns,
                     seller_simulation, walk_forward)
 
-ENGINE_FILE = WORKSPACE / "engine_results.joblib"
-SIS_FILE = WORKSPACE / "source_scores.joblib"
+def engine_file():
+    return ds_dir() / "engine_results.joblib"
+
+
+def sis_file():
+    return ds_dir() / "source_scores.joblib"
 
 
 def run_corpus(method: str = "auto", dedup_threshold: float = 0.8, progress=None) -> dict:
@@ -44,7 +48,7 @@ def reset_corpus(keep_prices: bool = True) -> None:
         store.drop(t)
     if not keep_prices:
         store.drop("prices")
-    for f in (ENGINE_FILE, SIS_FILE, WORKSPACE / "samples" / ".demo_active"):
+    for f in (engine_file(), sis_file()):
         if f.exists():
             f.unlink()
 
@@ -61,15 +65,15 @@ def score_sources(weights: dict | None = None, use_extended: bool = False, min_r
     df["explanation"] = [sources.explain(r, df) for _, r in df.iterrows()]
     res = {"table": df, "criteria": df.attrs["criteria"], "weights": df.attrs["weights"],
            "sensitivity": sens, "sensitivity_stats": sstats}
-    joblib.dump(res, SIS_FILE)
+    joblib.dump(res, sis_file())
     return res
 
 
 def source_weights() -> dict:
     """Weights for signal aggregation: 0.5 + SIS (range 0.5-1.5); unranked sources get 0.5."""
-    if not SIS_FILE.exists():
+    if not sis_file().exists():
         return {}
-    t = joblib.load(SIS_FILE)["table"]
+    t = joblib.load(sis_file())["table"]
     return {s: 0.5 + (v if pd.notna(v) else 0.0) for s, v in zip(t["source"], t["SIS"])}
 
 
@@ -137,7 +141,7 @@ def compute_evidence(instruments: list[str] | None = None, weighted: bool = True
         }
     path, tests = analysis.event_study(d, p, INSTRUMENT_FOR_COMMODITY)
     res["event_study"] = {"path": path, "tests": tests}
-    joblib.dump(res, ENGINE_FILE)
+    joblib.dump(res, engine_file())
     return res
 
 
@@ -186,7 +190,7 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
         q = benjamini_hochberg(pd.Series([res["decisions"][k][field]["p_value"] for k in keys], index=range(len(keys))))
         for i, k in enumerate(keys):
             res["decisions"][k][field]["q_value"] = q[i]
-    joblib.dump(res, ENGINE_FILE)
+    joblib.dump(res, engine_file())
     store.log_run("engine", {"instruments": insts, "decisions": [x.key for x in decs], "tuned": tune})
     return res
 
@@ -198,11 +202,11 @@ def train_engine(instruments: list[str] | None = None, weighted: bool = True, tu
 
 
 def load_engine() -> dict | None:
-    return joblib.load(ENGINE_FILE) if ENGINE_FILE.exists() else None
+    return joblib.load(engine_file()) if engine_file().exists() else None
 
 
 def load_sis() -> dict | None:
-    return joblib.load(SIS_FILE) if SIS_FILE.exists() else None
+    return joblib.load(sis_file()) if sis_file().exists() else None
 
 
 def summary_table(res: dict) -> pd.DataFrame:

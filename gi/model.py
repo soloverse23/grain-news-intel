@@ -34,7 +34,7 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .config import MODEL_DIR
+from .config import model_dir
 from .decisions import Decision
 from .prices import daily_panel
 
@@ -299,13 +299,13 @@ def fit_final(dec: Decision, X: pd.DataFrame, o: pd.Series, instrument: str, nam
             "train_end": str(D.index.max().date()), "n": len(D), "freq": dec.freq,
             "base_rate": float(y.mean()), "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     stem = f"{dec.key}__{instrument}"
-    joblib.dump({"model": m, "meta": meta}, MODEL_DIR / f"{stem}.joblib")
-    (MODEL_DIR / f"{stem}.json").write_text(json.dumps(meta, indent=2))
+    joblib.dump({"model": m, "meta": meta}, model_dir() / f"{stem}.joblib")
+    (model_dir() / f"{stem}.json").write_text(json.dumps(meta, indent=2))
     return {"meta": meta, "importance": imp}
 
 
 def load_model(dec_key: str, instrument: str):
-    p = MODEL_DIR / f"{dec_key}__{instrument}.joblib"
+    p = model_dir() / f"{dec_key}__{instrument}.joblib"
     return joblib.load(p) if p.exists() else None
 
 

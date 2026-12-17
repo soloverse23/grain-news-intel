@@ -33,7 +33,7 @@ def takeaway(text: str):
 
 
 def how(text: str):
-    with st.expander("How this is calculated"):
+    with st.expander("How the engine works here"):
         st.markdown(text)
 
 
@@ -57,7 +57,7 @@ def table(df: pd.DataFrame, cols: list[str] | None = None, digits: int = 3, heig
 def version() -> str:
     """Changes whenever stored results change; used as a cache key."""
     parts = [str(store.count(t)) for t in ("articles", "clean", "relevance", "extraction", "prices")]
-    for f in (engine.ENGINE_FILE, engine.SIS_FILE):
+    for f in (engine.engine_file(), engine.sis_file()):
         parts.append(str(f.stat().st_mtime) if f.exists() else "0")
     return "|".join(parts)
 
@@ -68,7 +68,8 @@ def panels(_v: str):
 
 
 def data_label() -> str:
-    if (WORKSPACE / "samples" / ".demo_active").exists():
+    from gi.config import dataset
+    if dataset() == "demo":
         return "synthetic demonstration data"
     ch = store.query("SELECT channel, count(*) n FROM articles GROUP BY 1") if store.count("articles") else None
     if ch is None or ch.empty:
@@ -85,7 +86,7 @@ def pipeline_strip():
     eng = engine.load_engine() or {}
     items = [("Collected", n.get("collected")), ("Unique", n.get("after_near_dedup")),
              ("Relevant", n.get("relevant")), ("Coded", n.get("extracted")),
-             ("Sources scored", "yes" if engine.SIS_FILE.exists() else None),
+             ("Sources scored", "yes" if engine.sis_file().exists() else None),
              ("Evidence", "yes" if eng.get("evidence") else None),
              ("Models", len(eng.get("decisions", {})) or None)]
     parts = []

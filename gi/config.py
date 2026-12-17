@@ -8,9 +8,34 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = Path(os.environ.get("GI_WORKSPACE", ROOT / "workspace"))
 INBOX = WORKSPACE / "inbox"
 CACHE_DIR = WORKSPACE / "llm_cache"
-MODEL_DIR = WORKSPACE / "models"
 REPORT_DIR = WORKSPACE / "reports"
-for _p in (WORKSPACE, CACHE_DIR, MODEL_DIR, REPORT_DIR, INBOX):
+
+# Datasets: each has its own knowledge store, source scores, engine results and models.
+#   crawl : automatically collected corpus (GDELT); grows in the background
+#   demo  : synthetic positive control with a planted news effect
+DATASETS = {"crawl": "Collected news (GDELT)", "demo": "Synthetic demo"}
+_dataset = [os.environ.get("GI_DATASET", "crawl")]
+
+
+def dataset() -> str:
+    return _dataset[0]
+
+
+def set_dataset(name: str) -> None:
+    _dataset[0] = name
+
+
+def ds_dir() -> Path:
+    d = WORKSPACE / "datasets" / _dataset[0]
+    (d / "models").mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def model_dir() -> Path:
+    return ds_dir() / "models"
+
+
+for _p in (WORKSPACE, CACHE_DIR, REPORT_DIR, INBOX):
     _p.mkdir(parents=True, exist_ok=True)
 
 # --- LLM settings -----------------------------------------------------------

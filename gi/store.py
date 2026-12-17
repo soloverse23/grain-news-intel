@@ -14,9 +14,8 @@ from datetime import datetime, timezone
 import duckdb
 import pandas as pd
 
-from .config import WORKSPACE
+from .config import ds_dir
 
-DB_PATH = WORKSPACE / "knowledge.duckdb"
 _lock = threading.RLock()
 _con = None
 _depth = 0
@@ -32,10 +31,11 @@ def session(timeout: float = 300):
     global _con, _depth
     with _lock:
         if _con is None:
+            db = str(ds_dir() / "knowledge.duckdb")
             t0 = time.time()
             while True:
                 try:
-                    _con = duckdb.connect(str(DB_PATH))
+                    _con = duckdb.connect(db)
                     break
                 except duckdb.IOException as e:
                     if "lock" not in str(e).lower() or time.time() - t0 > timeout:
