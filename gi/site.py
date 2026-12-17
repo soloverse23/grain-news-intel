@@ -278,14 +278,16 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         rows = r["rows"]
         nh = 3 if dec.freq == "W" else 2
         ask["items"][f"{dk}|{inst}"] = {
-            "question": dec.question, "inst": inst, "freq": dec.freq, "horizon": dec.horizon,
+            "question": dec.question, "inst": inst, "yes": dec.action_if_true, "no": dec.action_if_false,
+            "exact": bool(r.get("reasons_exact", True)), "freq": dec.freq, "horizon": dec.horizon,
             "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
             "hit": r["hit"], "hit_conf": None if pd.isna(r["hit_confident"]) else r["hit_confident"],
             "n_conf": int(r["rows"]["confident"].sum()), "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
             "verdict": replay.verdict(r),
             "rows": [{"t": f"{x.period:%Y-%m-%d}", "rec": x.recommendation, "conf": round(float(x.confidence), 3),
                       "out": round(float(x.outcome), 2), "ok": bool(x.correct), "n": int(x.n_articles),
-                      "h": [[ti, di, pu] for ti, di, pu in x.headlines[:nh]]} for x in rows.itertuples()]}
+                      "h": [[ti, di, pu] for ti, di, pu in x.headlines[:nh]],
+                      "p": round(float(x.p), 3), "r": x.reasons} for x in rows.itertuples()]}
     for inst in insts:
         s = px[inst].dropna()
         ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
@@ -297,7 +299,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                   f"<select id='q' onchange='askInit()'>{qopts}</select>"
                   "<div class='stepper'><button onclick='askMove(-1)'>◀</button><input id='slider' type='range' min='0' "
                   "max='0' value='0' oninput='askShow()'><button onclick='askMove(1)'>▶</button></div>"
-                  "<div id='ask'></div><div class='chart' id='askpath'></div><div id='askres'></div>"
+                  "<div id='ask'></div><div class='chart' id='askwhy'></div><div id='askwhynote'></div>"
+                  "<div id='asknews'></div><div class='chart' id='askpath'></div><div id='askres'></div>"
                   "<h4>Its record over all later dates</h4><div id='score'></div><div class='chart' id='askall'></div>"
                   "<div id='verdict'></div>"
                   + _why("The model learns once from the data before the cutoff (the last periods are left out because "
@@ -345,6 +348,7 @@ select,input[type=range]{font:inherit;width:100%;margin:.3rem 0;padding:.3rem}
 .stepper{display:flex;gap:.4rem;align-items:center}.stepper button{font:inherit;border:1px solid #d9d9d9;background:#fff;border-radius:4px;padding:.3rem .8rem;cursor:pointer}
 .card{border:1px solid #d9d9d9;border-radius:4px;padding:.6rem .8rem;margin:.5rem 0}.card .h{font-size:.72rem;color:#8a8a8a;text-transform:uppercase;letter-spacing:.05em}
 .big{font-size:1.2rem;margin:.2rem 0}.metrics{display:flex;gap:.5rem;flex-wrap:wrap}.metrics div{flex:1 1 120px;border:1px solid #e3e3e3;border-radius:4px;padding:.4rem .7rem}
+.vs{display:flex;height:26px;border-radius:3px;overflow:hidden;margin:.4rem 0 .2rem;font-size:.8rem;color:#fff;line-height:26px}.vs div{padding:0 .5rem;white-space:nowrap;overflow:hidden}
 .metrics b{display:block;font-size:1.3rem;font-weight:400}
 .navb{display:flex;justify-content:space-between;margin-top:1.4rem}.navb button{font:inherit;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:4px;padding:.5rem 1rem;cursor:pointer}
 .navb button.primary{background:#1f4e79;color:#fff}
@@ -381,9 +385,24 @@ function askInit(){A=ASK.items[document.getElementById('q').value];if(!A)return;
 function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmt(t){return new Date(t).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}
+const GN={news:'News',px:'Prices',season:'Time of year'};
+function askWhy(x){const p=x.p,win=p>=.5?A.yes:A.no,g={};x.r.forEach(v=>{if(v[1])g[v[1]]=(g[v[1]]||0)+v[3]});
+ const gt=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} <b>${Math.round(v*100)}%</b>`).join(' · ');
+ return `<div class="card"><div class="h">Why this answer</div><div>Winner: <b>${esc(win)}</b></div>
+ <div class="vs"><div style="width:${(p*100).toFixed(1)}%;background:${p>=.5?'#1f4e79':'#9fb3c8'}">${esc(A.yes)} ${Math.round(p*100)}%</div><div style="width:${((1-p)*100).toFixed(1)}%;background:${p<.5?'#9e2a2b':'#d9b3b3'};text-align:right">${esc(A.no)} ${Math.round((1-p)*100)}%</div></div>
+ <div class="small">Weight by input: ${gt}</div></div>`}
 function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];const unit=A.freq==='W'?'weeks':'trading days';
  const heads=x.h.length?x.h.map(h=>`<div><span style="color:${h[1]==='bullish'?'#1f4e79':h[1]==='bearish'?'#9e2a2b':'#8a8a8a'}">■</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period.</div>';
- document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b></div><div class="small">confidence ${Math.round(x.conf*100)}% · ${x.n} new article(s)</div></div><div class="card"><div class="h">News behind it</div>${heads}</div>`;
+ document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b></div><div class="small">confidence ${Math.round(x.conf*100)}% · ${x.n} new article(s)</div></div>`+askWhy(x);
+ document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News behind it</div>${heads}</div>`;
+ const R=[...x.r].reverse(),mx=Math.max(0.1,...R.map(v=>Math.abs(v[2])))*1.35;
+ Plotly.react('askwhy',[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?'#1f4e79':'#9e2a2b')},
+  text:R.map(v=>Math.round(v[3]*100)+'%'),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} of the weight<extra></extra>'}],
+  {height:70+30*R.length,margin:{l:190,r:30,t:28,b:10},font:{family:'Georgia, serif',size:12},showlegend:false,
+   xaxis:{range:[-mx,mx],showticklabels:false,zeroline:true,zerolinecolor:'#8a8a8a',showgrid:false},
+   annotations:[{x:-mx,y:1.12,yref:'paper',text:'← '+esc(A.no),showarrow:false,xanchor:'left',font:{color:'#9e2a2b'}},
+                {x:mx,y:1.12,yref:'paper',text:esc(A.yes)+' →',showarrow:false,xanchor:'right',font:{color:'#1f4e79'}}]},CFG);
+ document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason: its direction shows which answer it pushes towards, the number its share of the total weight in this answer.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`;
  const P=ASK.prices[A.inst],t0=new Date(x.t),t1=new Date(t0);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));
  const lo=new Date(t0);lo.setDate(lo.getDate()-60);const hi=new Date(t1);hi.setDate(hi.getDate()+10);
  const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});

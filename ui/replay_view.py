@@ -32,6 +32,46 @@ def _card(title: str, body: str):
                 f"{title}</div>{body}</div>", unsafe_allow_html=True)
 
 
+def _reasons(dec, x, exact: bool):
+    """The winning answer against the alternative, and the weight of every reason behind it."""
+    yes, no = dec.action_if_true, dec.action_if_false
+    p = float(x["p"])
+    win = yes if p >= .5 else no
+    bar = (f"<div style='display:flex;height:26px;border-radius:3px;overflow:hidden;margin:.4rem 0 .2rem 0;"
+           f"font-size:.8rem;color:#fff;line-height:26px'>"
+           f"<div style='width:{p * 100:.1f}%;background:{BLUE if p >= .5 else '#9fb3c8'};padding-left:.5rem;white-space:nowrap'>"
+           f"{html.escape(yes)} {p:.0%}</div><div style='width:{(1 - p) * 100:.1f}%;background:"
+           f"{RED if p < .5 else '#d9b3b3'};text-align:right;padding-right:.5rem;white-space:nowrap'>"
+           f"{html.escape(no)} {1 - p:.0%}</div></div>")
+    rs = x["reasons"]
+    groups = {}
+    for name, g, c, sh in rs:
+        if g:
+            groups[g] = groups.get(g, 0) + sh
+    gtxt = " · ".join(f"{replay.GROUP_NAMES[g]} <b>{v:.0%}</b>" for g, v in
+                      sorted(groups.items(), key=lambda kv: -kv[1]))
+    _card("Why this answer", f"<div style='font-size:1.05rem'>Winner: <b>{html.escape(win)}</b></div>{bar}"
+                             f"<div style='color:{GREY};font-size:.85rem'>Weight by input: {gtxt}</div>")
+    names = [n for n, *_ in rs][::-1]
+    vals = [c for _, _, c, _ in rs][::-1]
+    shares = [sh for *_, sh in rs][::-1]
+    fig = go.Figure(go.Bar(x=vals, y=names, orientation="h",
+                           marker_color=[BLUE if v > 0 else RED for v in vals],
+                           text=[f"{s:.0%}" for s in shares], textposition="outside", cliponaxis=False,
+                           hovertemplate="%{y}: %{text} of the weight<extra></extra>"))
+    m = max([abs(v) for v in vals] + [0.1]) * 1.35
+    fig.add_vline(x=0, line_color=GREY, line_width=1)
+    fig.update_xaxes(range=[-m, m], showticklabels=False)
+    fig.add_annotation(x=-m, y=1.08, yref="paper", text=f"← {no}", showarrow=False, xanchor="left",
+                       font=dict(color=RED, size=12))
+    fig.add_annotation(x=m, y=1.08, yref="paper", text=f"{yes} →", showarrow=False, xanchor="right",
+                       font=dict(color=BLUE, size=12))
+    chart(style(fig, "", 70 + 30 * len(rs)))
+    st.caption("Each bar is one reason: its direction shows which answer it pushes towards, the number its share "
+               "of the total weight in this answer." + ("" if exact else
+               " Reasons come from a logistic regression trained on the same data as the chosen model."))
+
+
 def view():
     from gi.config import dataset
     eng = engine.load_engine()
@@ -86,6 +126,7 @@ def view():
     _card("Answer", f"<div style='font-size:1.15rem;margin:.2rem 0'><b>{html.escape(x['recommendation'])}</b></div>"
                     f"<div style='color:{GREY}'>confidence {x['confidence']:.0%} · based on "
                     f"{x['n_articles']} new article(s) and earlier news and prices</div>")
+    _reasons(dec, x, r.get("reasons_exact", True))
     _card("News behind it (■ blue = points up, red = points down)", heads)
 
     # ---- 3 what happened
