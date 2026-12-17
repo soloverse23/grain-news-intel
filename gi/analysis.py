@@ -100,3 +100,20 @@ def risk_volatility(panel: pd.DataFrame, prices: pd.DataFrame, instrument: str, 
     lo = j[j["RI"] <= j["RI"].quantile(0.5)]["fwd_vol"].mean()
     return {"spearman_rho": rho, "p_value": p, "n_weeks": len(j),
             "fwd_vol_high_risk_weeks": hi, "fwd_vol_low_risk_weeks": lo, "frame": j}
+
+
+def lead_corr_matrix(panel: pd.DataFrame, wret: pd.DataFrame, instrument: str, lags=(0, 1, 2, 3, 4)) -> pd.DataFrame:
+    """Pearson r between each news variable in week w and the return in week w+k."""
+    if instrument not in wret:
+        return pd.DataFrame()
+    r = wret[instrument].reindex(panel.index)
+    cols = [c for c in panel.columns if c in (f"MSI_{instrument}", f"MSI_top_{instrument}", "MSI_all", "RI",
+                                               "articles", "coverage")
+            or c.startswith(("CAT_", "GDELT_"))]
+    out = {}
+    for c in cols:
+        x = panel[c]
+        if x.std() == 0:
+            continue
+        out[c] = {f"week +{k}": x.corr(r.shift(-k)) for k in lags}
+    return pd.DataFrame(out).T

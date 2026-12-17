@@ -27,6 +27,8 @@ from sklearn.model_selection import cross_val_predict
 from sklearn.metrics import precision_recall_fscore_support
 
 from . import llm, store
+from .config import fold, count_terms
+LANGUAGES = ["", "english", "en", "eng", "romanian", "ro", "rum", "ron"]
 from .config import (AUDIT_SHARE, CHUNK, CORPUS_START, LEX_GRAIN, LEX_REGION, LEX_ROMANIA,
                      RELEVANCE_EFFORT, RELEVANCE_MODEL, SEED_LABELS, STUDY_END, UNCERTAIN_BAND)
 
@@ -77,7 +79,7 @@ def _prep(df: pd.DataFrame) -> pd.DataFrame:
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df[df["date"].notna() & (df["title"].str.len() > 0)]
     df = df[(df["date"] >= CORPUS_START) & (df["date"] <= STUDY_END)]
-    df = df[df["language"].fillna("").str.lower().isin(["", "english", "en", "eng"])]
+    df = df[df["language"].fillna("").str.lower().isin(LANGUAGES)]
     df["date"] = df["date"].dt.date.astype(str)
     df["text"] = df["title"] + "\n\n" + df["body"]
     df["n_chars"] = df["text"].str.len()
@@ -95,7 +97,7 @@ def preprocess(progress=None) -> int:
             progress(min(s + CHUNK, len(todo)), len(todo))
     n0, n1 = store.count("articles"), store.count("clean")
     store.set_funnel("collected", n0)
-    store.set_funnel("after_preprocessing", n1, f"valid date, {CORPUS_START} to {STUDY_END}, English")
+    store.set_funnel("after_preprocessing", n1, f"valid date, {CORPUS_START} to {STUDY_END}, English or Romanian")
     return n1
 
 
@@ -199,8 +201,7 @@ REL_OUT_TOKENS = 150
 
 
 def _count(text: str, terms) -> int:
-    t = text.lower()
-    return sum(t.count(w) for w in terms)
+    return count_terms(fold(text), terms)
 
 
 def lexicon_relevance(text: str) -> dict:

@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from . import llm, store
+from .config import fold, count_terms
 from .config import (CHUNK, BEARISH_TERMS, BULLISH_TERMS, CATEGORIES, CATEGORY_TERMS, COMMODITIES,
                      COMMODITY_TERMS, EVENT_TYPES, EXTRACTION_EFFORT, EXTRACTION_MODEL, ORIGINS)
 
@@ -128,11 +129,11 @@ def _find(text: str, names: list[str]) -> list[str]:
 
 
 def lexicon_extract(text: str) -> dict:
-    low = text.lower()
-    comm_hits = {c: sum(low.count(t) for t in ts) for c, ts in COMMODITY_TERMS.items()}
+    low = fold(text)
+    comm_hits = {c: count_terms(low, ts) for c, ts in COMMODITY_TERMS.items()}
     commodities = [c for c, n in comm_hits.items() if n]
     main_comm = max(comm_hits, key=comm_hits.get) if commodities else "general"
-    cat_scores = {c: sum(low.count(t) for t in ts) for c, ts in CATEGORY_TERMS.items()}
+    cat_scores = {c: count_terms(low, ts) for c, ts in CATEGORY_TERMS.items()}
     cats = [c for c, s in cat_scores.items() if s >= 2] or [max(cat_scores, key=cat_scores.get)]
     primary = max(cats, key=lambda c: cat_scores[c])
     events = []
@@ -142,7 +143,7 @@ def lexicon_extract(text: str) -> dict:
             s = max(0, m.start() - 80)
             events.append({"type": et, "description": text[s:m.end() + 80].replace("\n", " ").strip(),
                            "location": "", "commodity": main_comm, "event_date": ""})
-    bull, bear = sum(low.count(w) for w in BULLISH_TERMS), sum(low.count(w) for w in BEARISH_TERMS)
+    bull, bear = count_terms(low, BULLISH_TERMS), count_terms(low, BEARISH_TERMS)
     net = bull - bear
     direction = "bullish" if net > 0 else ("bearish" if net < 0 else "neutral")
     intensity = 0 if net == 0 else int(min(3, 1 + abs(net) // 2))

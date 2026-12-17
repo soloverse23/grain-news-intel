@@ -77,7 +77,7 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str) -> pd.Data
     for c in ("MSI_all", "RI", "coverage", "articles"):
         X[c.lower()] = panel[c]
     for c in panel.columns:
-        if c.startswith(("CAT_", "GNI_", "TOPIC_")):
+        if c.startswith(("CAT_", "GNI_", "TOPIC_", "GDELT_")):
             X[c.lower()] = panel[c]
     r = ret[instrument].reindex(X.index) if instrument in ret else pd.Series(np.nan, index=X.index)
     X["ret_l0"], X["mom_4"], X["vol_4"] = r, r.rolling(4).sum(), r.rolling(4).std()

@@ -17,7 +17,9 @@ Article text stays in the workspace (outside version control).
 CLI (runs in the background, resumable):
   python -m gi.backfill discover 2023-07-01 2023-09-30
   python -m gi.backfill fetch [max_urls]
-  python -m gi.backfill promote
+  python -m gi.backfill daily 2017-01-01 2026-12-16     (volume + tone per day and query)
+  python -m gi.backfill promote_meta                   (headline-level corpus, no page fetch)
+  python -m gi.backfill promote                        (full-text corpus, after fetch)
   python -m gi.backfill coverage
 """
 from __future__ import annotations
@@ -37,7 +39,7 @@ import pandas as pd
 import requests
 
 from . import store
-from .config import USER_AGENT
+from .config import USER_AGENT, WORKSPACE
 from .ingest import _finish
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -49,12 +51,27 @@ MIN_CHARS = 400
 
 QUERIES = {
     "romania_grain": "(wheat OR maize OR corn OR grain OR barley OR rapeseed OR sunflower) "
-                     "(Romania OR Romanian OR Constanta)",
+                     "(Romania OR Romanian OR Constanta) sourcelang:english",
     "romanian_sources": "(wheat OR maize OR corn OR grain OR cereals OR barley OR rapeseed) "
-                        "sourcecountry:romania",
+                        "sourcecountry:romania sourcelang:romanian",
     "black_sea_routes": '(grain OR wheat OR corn) ("grain corridor" OR "Black Sea corridor" '
-                        'OR "Danube ports" OR "Constanta port")',
+                        'OR "Danube ports" OR "Constanta port") sourcelang:english',
+    "reuters": '(wheat OR maize OR corn OR grain OR barley OR rapeseed OR sunflower) '
+               '(Romania OR Romanian OR Constanta OR "Black Sea") domain:reuters.com',
 }
+
+# Readable names for domains whose publisher is known (others keep the domain).
+DOMAIN_NAMES = {"reuters.com": "Reuters", "bloomberg.com": "Bloomberg", "ft.com": "Financial Times",
+                "agerpres.ro": "Agerpres", "euractiv.com": "Euractiv", "theguardian.com": "The Guardian",
+                "agroinfo.ro": "Agroinfo", "agrointel.ro": "Agrointel", "zf.ro": "Ziarul Financiar",
+                "economica.net": "Economica.net", "profit.ro": "Profit.ro", "world-grain.com": "World Grain",
+                "hotnews.ro": "HotNews", "digi24.ro": "Digi24", "romania-insider.com": "Romania Insider",
+                "spglobal.com": "S&P Global", "apnews.com": "Associated Press", "ukragroconsult.com": "UkrAgroConsult",
+                "latifundist.com": "Latifundist", "agrimoney.com": "Agrimoney", "farmdoc.illinois.edu": "farmdoc"}
+_SYND = re.compile(r"\((?:Reuters|REUTERS)\)|\bReuters\b")
+
+STATUS = WORKSPACE / "discovery_status.txt"
+LOG = WORKSPACE / "discovery.log"
 
 _session = requests.Session()
 _session.headers.update({"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
@@ -110,15 +127,72 @@ def daily_volume(query: str, start: str, end: str) -> pd.Series:
     return pd.DataFrame(out, columns=["d", "n"]).groupby("d")["n"].sum()
 
 
+def tone_timeline(query: str, start: str, end: str) -> pd.Series:
+    """Average GDELT tone per day for articles matching `query` (one request per year)."""
+    out = []
+    s0, e0 = pd.Timestamp(start), pd.Timestamp(end) + pd.Timedelta(days=1)
+    for y in range(s0.year, e0.year + 1):
+        a, b = max(s0, pd.Timestamp(f"{y}-01-01")), min(e0, pd.Timestamp(f"{y + 1}-01-01"))
+        if a >= b:
+            continue
+        j = _gdelt({"query": query, "mode": "timelinetone", "timelinesmooth": 0,
+                    "startdatetime": _ts(a), "enddatetime": _ts(b)}) or {}
+        for x in (j.get("timeline") or [{}])[0].get("data", []):
+            out.append((pd.Timestamp(x["date"][:8]), x["value"]))
+    if not out:
+        return pd.Series(dtype=float)
+    return pd.DataFrame(out, columns=["d", "v"]).groupby("d")["v"].mean()
+
+
+def daily_series(start: str, end: str, queries: dict | None = None) -> pd.DataFrame:
+    """Store GDELT daily volume and tone per query in table `gdelt_daily` (aggregate data only)."""
+    rows = []
+    for name, q in (queries or QUERIES).items():
+        v, t = daily_volume(q, start, end), tone_timeline(q, start, end)
+        df = pd.concat([v.rename("volume"), t.rename("tone")], axis=1).reset_index(names="date")
+        df["query"] = name
+        rows.append(df)
+    df = pd.concat(rows, ignore_index=True)
+    df["date"] = df["date"].dt.date.astype(str)
+    df["id"] = df["query"] + "|" + df["date"]
+    store.upsert(df, "gdelt_daily")
+    return df
+
+
 def plan(start: str, end: str, queries: dict | None = None) -> pd.DataFrame:
     """Cut [start, end] into slices with an expected <= SLICE_TARGET articles each."""
     queries = queries or QUERIES
     have = store.read("crawl_slices")
     rows = []
     for name, q in queries.items():
-        if len(have) and ((have["query"] == name) & (have["start"] >= start) &
-                          (have["end"] <= end + "T23:59:59")).any():
+        days = pd.date_range(start, end, freq="D")
+        if len(have):
+            h = have[have["query"] == name]
+            covered = set()
+            for a, b in zip(pd.to_datetime(h["start"]), pd.to_datetime(h["end"])):
+                covered.update(pd.date_range(a.normalize(), b - pd.Timedelta(seconds=1), freq="D"))
+            days = days[~days.isin(covered)]
+        if len(days) == 0:
             continue
+        # plan each run of consecutive uncovered days separately
+        runs = (pd.Series(days).diff() != pd.Timedelta(days=1)).cumsum()
+        for _, run in pd.Series(days).groupby(runs.values):
+            rows += _plan_run(name, q, run.iloc[0], run.iloc[-1])
+    if not rows:
+        return have
+    p = pd.DataFrame(rows, columns=["query", "start", "end", "expected"])
+    p["start"] = p["start"].dt.strftime("%Y-%m-%dT%H:%M:%S")
+    p["end"] = p["end"].dt.strftime("%Y-%m-%dT%H:%M:%S")
+    p["id"] = p["query"] + "|" + p["start"] + "|" + p["end"]
+    p["n"], p["done"] = -1, False
+    store.upsert(p, "crawl_slices")
+    return store.read("crawl_slices")
+
+
+def _plan_run(name: str, q: str, first: pd.Timestamp, last: pd.Timestamp) -> list:
+    rows = []
+    if True:
+        start, end = first.date().isoformat(), last.date().isoformat()
         vol = daily_volume(q, start, end)
         days = pd.date_range(start, end, freq="D")
         vol = vol.reindex(days, fill_value=0)
@@ -136,15 +210,7 @@ def plan(start: str, end: str, queries: dict | None = None) -> pd.DataFrame:
                 s, acc = None, 0
         if s is not None:
             rows.append((name, s, days[-1] + pd.Timedelta(days=1), acc))
-    if not rows:
-        return have
-    p = pd.DataFrame(rows, columns=["query", "start", "end", "expected"])
-    p["start"] = p["start"].dt.strftime("%Y-%m-%dT%H:%M:%S")
-    p["end"] = p["end"].dt.strftime("%Y-%m-%dT%H:%M:%S")
-    p["id"] = p["query"] + "|" + p["start"] + "|" + p["end"]
-    p["n"], p["done"] = -1, False
-    store.upsert(p, "crawl_slices")
-    return store.read("crawl_slices")
+    return rows
 
 
 def _artlist(query: str, a: pd.Timestamp, b: pd.Timestamp) -> list[dict] | None:
@@ -261,8 +327,7 @@ def _fetch_one(url: str) -> dict:
             if "html" not in r.headers.get("Content-Type", "html"):
                 out["status"] = "not_html"
                 return out
-            raw = r.raw.read(MAX_BYTES, decode_content=True)
-            html = raw.decode(r.encoding or r.apparent_encoding or "utf-8", errors="replace")
+            html = r.raw.read(MAX_BYTES, decode_content=True)  # bytes: trafilatura detects the charset
             break
         except requests.RequestException:
             time.sleep(3)
@@ -356,6 +421,33 @@ def promote(languages: tuple[str, ...] = ("english", "romanian")) -> int:
     return store.upsert(df, "articles")
 
 
+def publisher(domain: str) -> str:
+    d = (domain or "").lower().removeprefix("www.")
+    for k, v in DOMAIN_NAMES.items():
+        if d == k or d.endswith("." + k):
+            return v
+    return d
+
+
+def promote_metadata(languages: tuple[str, ...] = ("English", "Romanian")) -> int:
+    """Link-level corpus: every discovered item becomes an article whose text is its headline.
+    Used while full-page fetching is not approved; full text, once fetched, replaces it
+    (same id scheme via title|date|publication). Idempotent."""
+    f = store.query("SELECT id, url, domain, title, seendate, language, sourcecountry, query FROM frontier")
+    if f.empty:
+        return 0
+    f = f[f["language"].isin(languages) & f["title"].fillna("").str.len().gt(15)]
+    pubs = f["domain"].map(publisher)
+    synd = f["title"].fillna("").str.contains(_SYND) & ~pubs.eq("Reuters")
+    recs = [{"title": t, "body": t, "publication": p, "date": str(s)[:8], "url": u,
+             "language": l.lower(), "doc_id": i, "source_type": "headline (GDELT)",
+             "agency": "Reuters" if (p == "Reuters" or sy) else ""}
+            for t, p, s, u, l, i, sy in zip(f["title"], pubs, f["seendate"], f["url"], f["language"],
+                                             f["id"], synd)]
+    df = _finish(recs, "gdelt_meta", "GDELT link-level")
+    return store.upsert(df, "articles")
+
+
 # ------------------------------------------------------------------ coverage report
 def coverage() -> dict:
     out = {}
@@ -395,12 +487,41 @@ def _cli(argv):
                   progress=lambda n, s: log(f"fetched {n}", s))
     elif cmd == "promote":
         r = promote()
+    elif cmd == "job":  # discovery + daily tone/volume + headline corpus, for the UI
+        STATUS.write_text("running: discovery")
+        try:
+            r = discover(argv[2], argv[3], progress=lambda i, n, u: (
+                log(f"slice {i}/{n}, new urls {u}"), STATUS.write_text(f"running: discovery {i}/{n} slices"))[0])
+            STATUS.write_text("running: daily tone and volume")
+            daily_series(argv[2], argv[3])
+            r["headline_articles"] = promote_metadata()
+            STATUS.write_text(f"done: {r}")
+        except Exception as e:  # noqa: BLE001
+            STATUS.write_text(f"failed: {e}")
+            raise
+    elif cmd == "promote_meta":
+        r = promote_metadata()
+    elif cmd == "daily":
+        r = len(daily_series(argv[2], argv[3]))
     else:
         r = coverage()
         for k, v in r.items():
             print(f"\n== {k}\n{v.to_string() if hasattr(v, 'to_string') else v}")
         return
     log(r)
+
+
+def start_job(start: str, end: str) -> None:
+    """Launch discovery in a background process (survives page reloads)."""
+    import subprocess
+    STATUS.write_text("starting")
+    with open(LOG, "a") as fh:
+        subprocess.Popen([sys.executable, "-m", "gi.backfill", "job", start, end], stdout=fh, stderr=fh,
+                         cwd=str(WORKSPACE.parent), start_new_session=True)
+
+
+def job_status() -> str:
+    return STATUS.read_text() if STATUS.exists() else ""
 
 
 if __name__ == "__main__":

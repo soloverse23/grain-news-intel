@@ -37,6 +37,18 @@ def continue_after_review(method: str = "auto", progress=None) -> dict:
     return score_sources()
 
 
+def reset_corpus(keep_prices: bool = True) -> None:
+    """Start a new corpus (e.g. when switching from the demo to crawled data). Crawl state
+    (frontier, fetched pages) is kept; it can be re-promoted at any time."""
+    for t in ["articles", "ingested_files", "funnel", "relabels"] + store.STAGE_CHAIN:
+        store.drop(t)
+    if not keep_prices:
+        store.drop("prices")
+    for f in (ENGINE_FILE, SIS_FILE, WORKSPACE / "samples" / ".demo_active"):
+        if f.exists():
+            f.unlink()
+
+
 def score_sources(weights: dict | None = None, use_extended: bool = False, min_relevant: int = 5) -> dict:
     clean = store.read("clean", ["id", "publication", "date", "agency"])
     dd, rel, ex = store.read("dedup"), store.read("relevance"), store.read("extraction")
@@ -68,31 +80,82 @@ def frames(weighted: bool = True, freq: str = "W"):
     return d, panel(d, freq, weighted=True)
 
 
-def train_engine(instruments: list[str] | None = None, weighted: bool = True, tune: bool = True,
-                 progress=None) -> dict:
+def _gdelt_panel(freq: str) -> pd.DataFrame:
+    """Daily GDELT volume and tone per discovery query, aggregated to the panel frequency."""
+    g = store.read("gdelt_daily")
+    if g.empty:
+        return pd.DataFrame()
+    g["date"] = pd.to_datetime(g["date"])
+    t = g["date"].dt.to_period("W-FRI").dt.end_time.dt.normalize() if freq == "W" else \
+        g["date"].map(pd.offsets.BDay().rollforward).dt.normalize()
+    g["t"] = t
+    vol = g.pivot_table(index="t", columns="query", values="volume", aggfunc="sum")
+    tone = g.pivot_table(index="t", columns="query", values="tone", aggfunc="mean")
+    vol.columns = [f"GDELT_vol_{c}" for c in vol.columns]
+    tone.columns = [f"GDELT_tone_{c}" for c in tone.columns]
+    return pd.concat([np.log1p(vol), tone], axis=1)
+
+
+def panels(weighted: bool = True) -> tuple[pd.DataFrame, dict]:
+    d, _ = frames(weighted)
+    out = {}
+    for f in ("W", "D"):
+        pn = panel(d, f)
+        g = _gdelt_panel(f)
+        if len(g):
+            pn = pn.join(g, how="left")
+            pn[g.columns] = pn[g.columns].ffill().fillna(0)
+        out[f] = pn
+    return d, out
+
+
+def _load_or_new(weighted: bool) -> dict:
+    res = load_engine() or {}
+    res.setdefault("evidence", {})
+    res.setdefault("decisions", {})
+    res["weighted"] = weighted
+    return res
+
+
+def compute_evidence(instruments: list[str] | None = None, weighted: bool = True) -> dict:
     p = prices.load()
     if p.empty:
         raise RuntimeError("No price data loaded.")
-    d, _ = frames(weighted)
-    panels = {f: panel(d, f) for f in ("W", "D")}
+    d, pns = panels(weighted)
     rets = {f: returns(p, f) for f in ("W", "D")}
     wret = rets["W"]
     insts = instruments or [i for i in sorted(set(INSTRUMENT_FOR_COMMODITY.values())) if i in wret]
-    res = {"instruments": insts, "weighted": weighted, "evidence": {}, "decisions": {}}
+    res = _load_or_new(weighted)
+    res["instruments"] = insts
     for inst in insts:
         res["evidence"][inst] = {
-            "lead_lag": analysis.lead_lag(panels["W"], wret, inst),
-            "lead_lag_daily": analysis.lead_lag(panels["D"], rets["D"], inst, max_lag=10),
-            "granger": analysis.granger(panels["W"], wret, inst),
-            "risk_vol": {k: v for k, v in analysis.risk_volatility(panels["W"], p, inst).items() if k != "frame"},
+            "lead_lag": analysis.lead_lag(pns["W"], wret, inst),
+            "lead_lag_daily": analysis.lead_lag(pns["D"], rets["D"], inst, max_lag=10),
+            "granger": analysis.granger(pns["W"], wret, inst),
+            "risk_vol": {k: v for k, v in analysis.risk_volatility(pns["W"], p, inst).items() if k != "frame"},
+            "heatmap": analysis.lead_corr_matrix(pns["W"], wret, inst),
         }
     path, tests = analysis.event_study(d, p, INSTRUMENT_FOR_COMMODITY)
     res["event_study"] = {"path": path, "tests": tests}
-    for dec in load_all():
+    joblib.dump(res, ENGINE_FILE)
+    return res
+
+
+def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> dict:
+    p = prices.load()
+    res = _load_or_new(weighted)
+    if not res.get("instruments"):
+        res = compute_evidence(weighted=weighted)
+    insts = res["instruments"]
+    _, pns = panels(weighted)
+    rets = {f: returns(p, f) for f in ("W", "D")}
+    res["decisions"] = {}
+    decs = load_all()
+    for j, dec in enumerate(decs):
         for inst in insts:
             if progress:
-                progress(f"{dec.name} / {inst}")
-            X = features(panels[dec.freq], rets[dec.freq], inst)
+                progress(f"{dec.name} / {inst}", (j + insts.index(inst) / len(insts)) / len(decs))
+            X = features(pns[dec.freq], rets[dec.freq], inst)
             o = outcome(dec, p, inst, X.index)
             P, metrics, hps = walk_forward(dec, X, o, tune)
             if P.empty:
@@ -100,32 +163,38 @@ def train_engine(instruments: list[str] | None = None, weighted: bool = True, tu
             news = metrics[metrics["model"].isin(MODELS)]
             best = news.sort_values("balanced_accuracy").iloc[-1]["model"]
             base = metrics[metrics["model"].isin(BASELINES)].sort_values("balanced_accuracy").iloc[-1]["model"]
-            fit = fit_final(dec, X, o, inst, best)
+            blk = 4 if dec.freq == "W" else 10
             item = {"P": P, "metrics": metrics, "best_model": best, "best_baseline": base,
                     "hyperparameters": hps, "freq": dec.freq,
-                    "test_vs_baseline": paired_test(P, best, base, block=4 if dec.freq == "W" else 10),
-                    "test_rule_vs_baseline": paired_test(P, NEWS_RULE, base, block=4 if dec.freq == "W" else 10),
-                    "ci": block_bootstrap_ci(P, best, block=4 if dec.freq == "W" else 10),
-                    "calibration": calibration_table(P, best),
-                    "importance": fit["importance"], "meta": fit["meta"]}
+                    "test_vs_baseline": paired_test(P, best, base, block=blk),
+                    "test_rule_vs_baseline": paired_test(P, NEWS_RULE, base, block=blk),
+                    "ci": block_bootstrap_ci(P, best, block=blk),
+                    "calibration": calibration_table(P, best)}
             if best == "Gradient boosting":
                 item["importance"] = fit_final(dec, X, o, inst, "Logistic regression")["importance"]
-                fit_final(dec, X, o, inst, best)
+            fit = fit_final(dec, X, o, inst, best)
+            item["importance"] = item.get("importance", fit["importance"])
+            item["meta"] = fit["meta"]
             r = rets[dec.freq][inst]
             if dec.key == "sell_timing":
                 item["simulation"] = seller_simulation(P, best, r)
             elif dec.key == "buy_timing":
                 item["simulation"] = buyer_simulation(P, best, r)
             res["decisions"][(dec.key, inst)] = item
-    # multiple-testing correction across all decision x instrument pairs
     keys = list(res["decisions"])
     for field in ("test_vs_baseline", "test_rule_vs_baseline"):
         q = benjamini_hochberg(pd.Series([res["decisions"][k][field]["p_value"] for k in keys], index=range(len(keys))))
         for i, k in enumerate(keys):
             res["decisions"][k][field]["q_value"] = q[i]
     joblib.dump(res, ENGINE_FILE)
-    store.log_run("engine", {"instruments": insts, "decisions": [x.key for x in load_all()], "tuned": tune})
+    store.log_run("engine", {"instruments": insts, "decisions": [x.key for x in decs], "tuned": tune})
     return res
+
+
+def train_engine(instruments: list[str] | None = None, weighted: bool = True, tune: bool = True,
+                 progress=None) -> dict:
+    compute_evidence(instruments, weighted)
+    return train_decisions(tune, weighted, progress=(lambda m, f: progress(m)) if progress else None)
 
 
 def load_engine() -> dict | None:

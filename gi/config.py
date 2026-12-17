@@ -66,41 +66,57 @@ INSTRUMENT_FOR_COMMODITY = {
 }
 
 # --- Lexicons (used by the transparent offline baseline and by the screen) ----
+# English terms plus Romanian equivalents (written without diacritics: text is folded
+# to ASCII before matching). Terms of 5+ letters also match inflected forms (up to four
+# extra letters); shorter terms match only with -s/-es/-ed/-ned/-ing endings.
 LEX_ROMANIA = ["romania", "romanian", "constanta", "constanța", "danube", "galati",
-               "galați", "braila", "brăila", "sulina", "bucharest", "agerpres"]
+               "galați", "braila", "brăila", "sulina", "bucharest", "agerpres",
+               "romaniei", "romanesc", "romanesti", "romani", "bucuresti", "dunare", "dunarea"]
 LEX_REGION = ["black sea", "ukraine", "ukrainian", "odesa", "odessa", "izmail",
               "reni", "bulgaria", "moldova", "grain corridor", "grain initiative"]
 LEX_GRAIN = ["wheat", "corn", "maize", "barley", "rapeseed", "sunflower", "grain",
-             "cereal", "oilseed", "harvest", "crop", "sunoil", "sunflower oil"]
+             "cereal", "oilseed", "harvest", "crop", "sunoil", "sunflower oil",
+             "grau", "graul", "porumb", "orz", "rapita", "floarea-soarelui", "floarea soarelui",
+             "cereale", "recolta", "oleaginoase", "agricultor", "fermier"]
 
 COMMODITY_TERMS = {
-    "wheat": ["wheat"], "corn": ["corn", "maize"], "barley": ["barley"],
-    "rapeseed": ["rapeseed", "canola"], "sunflower": ["sunflower", "sunseed", "sunoil"],
+    "wheat": ["wheat", "grau", "graul"], "corn": ["corn", "maize", "porumb"], "barley": ["barley", "orz"],
+    "rapeseed": ["rapeseed", "canola", "rapita"],
+    "sunflower": ["sunflower", "sunseed", "sunoil", "floarea-soarelui", "floarea soarelui"],
 }
 
 CATEGORY_TERMS = {
     "production": ["harvest", "crop", "yield", "drought", "rain", "frost", "heat", "sowing",
-                   "planting", "output", "production", "weather", "dry"],
+                   "planting", "output", "production", "weather", "dry",
+                   "seceta", "recolt", "productia", "productie", "ploi", "inghet", "insamant", "randament", "vreme"],
     "trade": ["export", "import", "shipment", "tender", "demand", "buyer", "sales",
-              "purchase", "fob", "cargo"],
+              "purchase", "fob", "cargo", "exporturi", "importuri", "livrari", "cererea", "vanzari", "achizitii"],
     "geopolitics": ["war", "invasion", "attack", "drone", "missile", "russia", "sanction",
-                    "military", "security", "blockade", "conflict"],
+                    "military", "security", "blockade", "conflict",
+                    "razboi", "rusia", "atacul", "drona", "drone", "sanctiuni", "invazie"],
     "logistics": ["port", "freight", "vessel", "ship", "rail", "barge", "corridor",
-                  "terminal", "congestion", "storage", "silo", "transit", "danube"],
+                  "terminal", "congestion", "storage", "silo", "transit", "danube",
+                  "portul", "porturi", "transportul", "nave", "vagoane", "coridor", "silozuri", "depozitare", "tranzit"],
     "policy": ["ban", "quota", "licen", "regulation", "law", "decree", "tariff", "duty",
-               "commission", "ministry", "government", "subsid", "measure"],
+               "commission", "ministry", "government", "subsid", "measure",
+               "interdictie", "guvernul", "ministerul", "ordonanta", "legea", "taxe", "subventii", "masuri", "comisia"],
     "opportunity": ["investment", "expand", "new terminal", "contract", "deal",
-                    "agreement", "record", "opportunit", "capacity", "upgrade"],
+                    "agreement", "record", "opportunit", "capacity", "upgrade",
+                    "investitie", "investitii", "contractul", "acordul", "capacitate", "extindere"],
 }
 
 BULLISH_TERMS = ["ban", "halt", "suspend", "attack", "drone", "drought", "frost", "cut",
                  "lower", "downgrade", "shortage", "restrict", "blockade", "damage",
                  "collapse", "terminate", "quota", "disrupt", "heatwave", "closure",
-                 "strong demand", "surge", "firm", "tighten", "premium"]
+                 "strong demand", "surge", "firm", "tighten", "premium",
+                 "interzice", "interdictie", "seceta", "scumpire", "scumpiri", "cresc preturile", "pretul creste",
+                 "lipsa", "restrictii", "inghet", "afectat", "pierderi"]
 BEARISH_TERMS = ["record", "bumper", "resume", "reopen", "surge in exports", "glut",
                  "oversupply", "ample", "raise forecast", "upgrade", "ease", "lift",
                  "increase output", "strong harvest", "abundant", "lifted",
-                 "weak demand", "lowered", "improved", "fell"]
+                 "weak demand", "lowered", "improved", "fell",
+                 "recolta record", "productie record", "ieftin", "scad preturile", "pretul scade", "scaderea",
+                 "abundent", "excedent", "reluare", "redeschide", "productie mare"]
 RISK_EVENT_TYPES = {"logistics_disruption", "military_or_security_incident",
                     "export_restriction", "import_restriction", "production_disruption",
                     "weather_event"}
@@ -132,3 +148,29 @@ DECISION_MATRIX = {
 }
 
 USER_AGENT = "GrainIntel-ResearchPrototype/0.1 (academic research)"
+
+
+import functools as _ft
+import re as _re
+import unicodedata as _ud
+
+
+def fold(text: str) -> str:
+    """Lower-case and strip diacritics (ș/ş -> s, ț/ţ -> t, ă/â -> a, î -> i)."""
+    t = _ud.normalize("NFKD", text or "")
+    return "".join(ch for ch in t if not _ud.combining(ch)).lower()
+
+
+@_ft.lru_cache(maxsize=256)
+def _pattern(terms: tuple) -> "_re.Pattern":
+    parts = []
+    for w in terms:
+        w = fold(w)
+        e = _re.escape(w)
+        parts.append(e + (r"\w{0,4}" if len(w) >= 5 else r"(?:s|es|ed|ned|ning|ing)?"))
+    return _re.compile(r"\b(?:" + "|".join(sorted(parts, key=len, reverse=True)) + r")\b")
+
+
+def count_terms(folded_text: str, terms) -> int:
+    """Occurrences of any of `terms` in already-folded text (word-boundary aware)."""
+    return len(_pattern(tuple(terms)).findall(folded_text)) if terms else 0
