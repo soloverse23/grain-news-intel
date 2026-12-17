@@ -21,7 +21,9 @@ def _run(_v, dataset, dec_key, inst, cutoff, model):
     dec = {d.key: d for d in load_all()}[dec_key]
     d, pns = panels(_v)
     p = prices.load()
-    return replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, model)
+    ws = engine.WeightedSignal(d, p)
+    return replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, model,
+                      msi_w=ws.msi(dec.freq, inst, cutoff))
 
 
 def _card(title: str, body: str):
@@ -106,10 +108,13 @@ def view():
 
     # ---- 4 reliability
     st.markdown(f"**4 · How reliable is it? All {n} dates after {r['cutoff']:%b %Y}**")
-    c = st.columns(3)
+    c = st.columns(4)
     c[0].metric("With news", f"{r['hit']:.0%}", help=f"right {int(rows['correct'].sum())} of {n} times")
-    c[1].metric("Prices only", f"{r['hit_price_only']:.0%}")
-    c[2].metric("Usual answer", f"{r['hit_majority']:.0%}")
+    nc = int(rows["confident"].sum())
+    c[1].metric("When confident", f"{r['hit_confident']:.0%}" if nc else "–",
+                help=f"{nc} of {n} dates had a probability of at least 60% for its answer")
+    c[2].metric("Prices & season", f"{r['hit_price_only']:.0%}")
+    c[3].metric("Usual answer", f"{r['hit_majority']:.0%}")
     p = px[px.index >= r["cutoff"] - pd.Timedelta(days=200)]
     fig = go.Figure()
     fig.add_vrect(x0=p.index[0], x1=r["cutoff"], fillcolor="#f2f2f0", line_width=0, layer="below")
@@ -131,7 +136,8 @@ def view():
             f"The last {dec.horizon} {unit} before the cutoff are left out, because their outcome was not "
             "known yet on that date. It is then frozen and asked at every later date, seeing only news "
             "published and prices observed up to that date — nothing from the future.\n\n"
-            "'Prices only' is the same kind of model using recent price moves alone; 'usual answer' always "
+            "'When confident' counts only dates where the model gave its answer at least 60% probability. "
+            "'Prices & season' is the same kind of model using price history and time of year, without news; 'usual answer' always "
             "gives the answer that was most common while learning. Balanced accuracy averages the hit rate on "
             "both answers, so a system that always says the same thing scores 0.5. If the 95% interval "
             "includes 0, the advantage over the no-news baseline may be luck.")

@@ -241,13 +241,49 @@ def decisions():
     chart(style(fig, "", 80 + 30 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
     n_yes = (st_["news helps?"] == "yes").sum()
     takeaway(f"News adds predictive value beyond chance in {n_yes} of {len(st_)} decision × commodity cases.")
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>When it is confident, how often is it right?</div>",
+                unsafe_allow_html=True)
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=lab, x=st_["confident_accuracy"], orientation="h", marker_color=BLUE,
+                         text=[f"{a:.0%} · {s:.0%} of periods" for a, s in zip(st_["confident_accuracy"], st_["confident_share"])],
+                         textposition="outside", showlegend=False))
+    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[0, 1.05])
+    chart(style(fig, "", 80 + 30 * len(st_), xtitle="share of confident calls that were right"))
+    short = st_[st_["decision"].isin(_short_names())]
+    if len(short):
+        w = short["confident_share"] * short["n"]
+        acc = float((short["confident_accuracy"] * w).sum() / w.sum())
+        takeaway(f"Short-horizon decisions: when the system was confident it was right {acc:.0%} of the time "
+                 f"({float(w.sum() / short['n'].sum()):.0%} of periods).")
+
+    st.markdown("<div class='stepq' style='font-size:1rem'>What does the answer rest on?</div>", unsafe_allow_html=True)
+    g = pd.DataFrame({"input": ["Prices & season only", "News only", "All together"],
+                      "bal_acc": [st_["price_season_bal_acc"].mean(), st_["news_only_bal_acc"].mean(), st_["bal_acc"].mean()]})
+    fig = go.Figure(go.Bar(x=g["bal_acc"], y=g["input"], orientation="h", marker_color=[LIGHT, BLUE, INK],
+                           text=[f"{v:.3f}" for v in g["bal_acc"]], textposition="outside"))
+    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[0.45, max(0.75, g["bal_acc"].max() + .05)])
+    chart(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
     with st.expander("Table"):
-        table(st_, ["decision", "instrument", "news helps?", "bal_acc", "no_news_bal_acc", "q_model"])
+        table(st_, ["decision", "instrument", "news helps?", "bal_acc", "news_only_bal_acc", "price_season_bal_acc",
+                    "no_news_bal_acc", "confident_accuracy", "confident_share", "q_model"])
     how("Every decision is a yes/no question checked against what the price did next (e.g. 'is the price "
         "lower in 4 weeks?'). Models are trained only on the past and tested on the following months, "
         "repeatedly (walk-forward). Balanced accuracy averages the hit rate on 'yes' and on 'no' periods, "
-        "so always giving the usual answer scores 0.5. The q-value is the chance the gain over the no-news "
+        "so always giving the usual answer scores 0.5. A call is 'confident' when the model's probability is "
+        "at least 60% or at most 40% (fixed in advance). The models see three groups of inputs: the news "
+        "signal (with sources weighted by their track record up to that date), price history (recent change, "
+        "momentum, volatility, distance from the one-year average) and the time of year. 'News only' and "
+        "'Prices & season only' are the same model given one group, to show what each adds. The q-value is the chance the gain over the no-news "
         "baseline is luck, corrected for testing many cases; below 0.05 counts as real.")
+
+
+def _short_names():
+    return {x.name for x in load_all() if (x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2)}
 
 
 __all__ = ["collect", "clean", "relevance", "coding", "sources", "indicators", "evidence", "decisions",

@@ -136,6 +136,8 @@ def deduplicate(threshold: float = 0.80, window_days: int = 7, progress=None) ->
                            stop_words="english", norm=None)
     X = TfidfTransformer(sublinear_tf=True).fit_transform(hv.transform(lead)).tocsr()
     days = (pd.to_datetime(d["date"]) - pd.Timestamp("2000-01-01")).dt.days.values
+    # Copies of one story repeat its figures; different events report different figures.
+    nums = [frozenset(re.findall(r"\d+(?:[.,]\d+)?", t[:2000])) for t in d["text"]]
     block = max(window_days, 7)
     starts = np.arange(days.min(), days.max() + 1, block) if len(d) else []
     for bi, b0 in enumerate(starts):
@@ -147,6 +149,9 @@ def deduplicate(threshold: float = 0.80, window_days: int = 7, progress=None) ->
         for a, c, v in zip(S.row, S.col, S.data):
             i, j = core[a], ctx[c]
             if i < j and v >= threshold and abs(days[i] - days[j]) <= window_days:
+                ni, nj = nums[i], nums[j]
+                if ni and nj and len(ni & nj) / len(ni | nj) < 0.5:
+                    continue  # same wording, different figures: a different event
                 union(i, j)
         if progress and bi % 20 == 0:
             progress(bi + 1, len(starts))
@@ -170,7 +175,7 @@ def deduplicate(threshold: float = 0.80, window_days: int = 7, progress=None) ->
     store.write(out, "dedup")
     store.set_funnel("after_exact_dedup", n_after_exact, "normalised-text hash")
     store.set_funnel("after_near_dedup", int(out["is_canonical"].sum()),
-                     f"TF-IDF cosine >= {threshold} within {window_days} days (date-blocked)")
+                     f"TF-IDF cosine >= {threshold} within {window_days} days, same figures")
     return out
 
 

@@ -6,10 +6,11 @@ import numpy as np
 import pandas as pd
 
 from . import analysis, extract, prices, refine, sources, store
+from . import signal as newsig
 from .config import INSTRUMENT_FOR_COMMODITY, ds_dir
 from .decisions import load_all
 from .indicators import base_frame, panel
-from .model import (BASELINES, MODELS, NEWS_RULE, benjamini_hochberg, block_bootstrap_ci, buyer_simulation,
+from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_SEASON, benjamini_hochberg, block_bootstrap_ci, buyer_simulation,
                     calibration_table, features, fit_final, outcome, paired_test, returns,
                     seller_simulation, walk_forward)
 
@@ -113,6 +114,29 @@ def panels(weighted: bool = True) -> tuple[pd.DataFrame, dict]:
     return d, out
 
 
+class WeightedSignal:
+    """News signal with time-aware source weights: for a cutoff, source track records are
+    computed from article outcomes known before it (gi.signal), articles are merged into
+    stories with those weights, and the instrument's MSI is read from the resulting panel."""
+
+    def __init__(self, d: pd.DataFrame, p: pd.DataFrame):
+        self.d, self.outcomes, self._cache = d, newsig.article_outcomes(d, p), {}
+
+    def panel(self, freq: str, cutoff=None) -> pd.DataFrame:
+        key = (freq, None if cutoff is None else pd.Timestamp(cutoff))
+        if key not in self._cache:
+            w, pw = newsig.weights_at(self.outcomes, cutoff)
+            self._cache[key] = panel(newsig.story_frame(self.d, w, pw), freq)
+        return self._cache[key]
+
+    def msi(self, freq: str, inst: str, cutoff=None) -> pd.Series:
+        pn = self.panel(freq, cutoff)
+        return pn.get(f"MSI_{inst}", pd.Series(0.0, index=pn.index))
+
+    def track_record(self, cutoff=None) -> pd.DataFrame:
+        return newsig.track_record(self.outcomes, cutoff)
+
+
 def _load_or_new(weighted: bool) -> dict:
     res = load_engine() or {}
     res.setdefault("evidence", {})
@@ -151,9 +175,11 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
     if not res.get("instruments"):
         res = compute_evidence(weighted=weighted)
     insts = res["instruments"]
-    _, pns = panels(weighted)
+    d, pns = panels(weighted=False)          # equal-weight news panel; learned weights enter via ws
+    ws = WeightedSignal(d, p)
     rets = {f: returns(p, f) for f in ("W", "D")}
     res["decisions"] = {}
+    res["track_record"] = ws.track_record()
     decs = load_all()
     for j, dec in enumerate(decs):
         for inst in insts:
@@ -161,7 +187,8 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
                 progress(f"{dec.name} / {inst}", (j + insts.index(inst) / len(insts)) / len(decs))
             X = features(pns[dec.freq], rets[dec.freq], inst)
             o = outcome(dec, p, inst, X.index)
-            P, metrics, hps = walk_forward(dec, X, o, tune)
+            P, metrics, hps = walk_forward(dec, X, o, tune,
+                                           msi_w_at=lambda c, f=dec.freq, i=inst: ws.msi(f, i, c))
             if P.empty:
                 continue
             news = metrics[metrics["model"].isin(MODELS)]
@@ -174,15 +201,17 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
                     "test_rule_vs_baseline": paired_test(P, NEWS_RULE, base, block=blk),
                     "ci": block_bootstrap_ci(P, best, block=blk),
                     "calibration": calibration_table(P, best)}
+            Xf = X.copy()
+            Xf["news_msi_w"] = ws.msi(dec.freq, inst).reindex(X.index).fillna(0)
             if best == "Gradient boosting":
-                item["importance"] = fit_final(dec, X, o, inst, "Logistic regression")["importance"]
-            fit = fit_final(dec, X, o, inst, best)
+                item["importance"] = fit_final(dec, Xf, o, inst, "Logistic regression")["importance"]
+            fit = fit_final(dec, Xf, o, inst, best)
             item["importance"] = item.get("importance", fit["importance"])
             item["meta"] = fit["meta"]
             r = rets[dec.freq][inst]
-            if dec.key == "sell_timing":
+            if dec.key in ("sell_timing", "sell_week"):
                 item["simulation"] = seller_simulation(P, best, r)
-            elif dec.key == "buy_timing":
+            elif dec.key in ("buy_week", "buy_timing"):
                 item["simulation"] = buyer_simulation(P, best, r)
             res["decisions"][(dec.key, inst)] = item
     keys = list(res["decisions"])
@@ -221,6 +250,9 @@ def summary_table(res: dict) -> pd.DataFrame:
                      "auc": b["auc"], "news_rule_bal_acc": m.loc[NEWS_RULE, "balanced_accuracy"],
                      "best_no_news": it["best_baseline"], "no_news_bal_acc": m.loc[it["best_baseline"], "balanced_accuracy"],
                      "bal_acc_95ci": it["ci"].get("bal_acc_ci", (np.nan, np.nan)),
+                     "news_only_bal_acc": m.loc[NEWS_ONLY, "balanced_accuracy"] if NEWS_ONLY in m.index else np.nan,
+                     "price_season_bal_acc": m.loc[PRICE_SEASON, "balanced_accuracy"] if PRICE_SEASON in m.index else np.nan,
+                     "confident_share": b["confident_share"], "confident_accuracy": b["confident_accuracy"],
                      "diff_model": t["diff"], "q_model": t.get("q_value"),
                      "diff_rule": tr["diff"], "q_rule": tr.get("q_value"),
                      "outcome_if_action": b["mean_outcome_action"], "outcome_if_no_action": b["mean_outcome_no_action"]})

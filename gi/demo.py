@@ -15,16 +15,19 @@ from .config import WORKSPACE
 SAMPLE_DIR = WORKSPACE / "samples"
 
 # name: (stories per month, relevance rate, specificity 0-1, lag days, originality 0-1, signal noise)
-SOURCES = {
-    "Dow Jones Institutional News": (9, 0.85, 0.8, 0, 0.9, 0.10),
-    "Financial Times": (2, 0.75, 0.7, 1, 0.8, 0.10),
-    "Black Sea Grain Monitor (fictional)": (4, 0.95, 0.95, 0, 0.95, 0.05),
-    "Euractiv": (2, 0.80, 0.6, 2, 0.6, 0.15),
-    "The Guardian": (1.5, 0.55, 0.4, 2, 0.6, 0.25),
-    "MENA Report": (4, 0.60, 0.5, 3, 0.1, 0.20),
-    "News Bites - Private Companies": (5, 0.20, 0.3, 4, 0.2, 0.40),
-    "Romania Business Wire (fictional)": (3, 0.90, 0.7, 1, 0.7, 0.15),
-    "CE Noticias Financieras": (2, 0.50, 0.4, 2, 0.3, 0.30),
+SOURCES = {  # all fictional
+    "Danube Wire": (9, 0.85, 0.8, 0, 0.9, 0.10),
+    "Euxine Markets Daily": (2, 0.75, 0.7, 1, 0.8, 0.10),
+    "Black Sea Grain Monitor": (4, 0.95, 0.95, 0, 0.95, 0.05),
+    "Brussels Agri Brief": (2, 0.80, 0.6, 2, 0.6, 0.15),
+    "Continental Gazette": (1.5, 0.55, 0.4, 2, 0.6, 0.25),
+    "Gulf Trade Digest": (4, 0.60, 0.5, 3, 0.1, 0.20),
+    "Company Snippets": (5, 0.20, 0.3, 4, 0.2, 0.40),
+    "Romania Business Wire": (3, 0.90, 0.7, 1, 0.7, 0.15),
+    "Iberian Finance Notes": (2, 0.50, 0.4, 2, 0.3, 0.30),
+    "Carpathian Farm Journal": (3, 0.90, 0.85, 0, 0.8, 0.08),
+    "Port Constanta Bulletin": (2, 0.90, 0.75, 1, 0.7, 0.12),
+    "Global Commodity Echo": (6, 0.50, 0.4, 3, 0.2, 0.35),
 }
 
 # Anchor events (dates approximate public chronology; wording is synthetic).
@@ -51,18 +54,76 @@ ANCHORS = [
 ]
 
 TEMPLATES = {
-    ("production", 1): "Traders said {comm} supply is tightening after drought and heat damage in {country}. Analysts cut the {comm} harvest estimate by {q1} million tonnes to {q2} million tonnes, a lower output than expected. Exporters at Constanta reported fewer offers of Black Sea grain.",
-    ("production", -1): "Favourable rain lifted crop prospects in {country}. Analysts raised the {comm} harvest forecast by {q1} million tonnes to a record {q2} million tonnes, signalling ample supply for Black Sea grain exporters, including Romania. A bumper harvest is expected.",
-    ("logistics", 1): "Congestion at Constanta and on the Danube disrupted grain shipments from Romania, with vessel queues of {n} ships. Port operators halted some {comm} loadings; transit of Ukrainian grain through Romania slowed.",
-    ("logistics", -1): "Grain shipments resume as the Black Sea corridor reopens; {n} vessels loaded {q1} million tonnes of {comm} at Constanta and Danube ports this month, easing the backlog for Romanian exporters.",
-    ("geopolitics", 1): "A drone attack on Ukrainian Danube port infrastructure near Romania disrupted Black Sea grain trade. Insurers raised war-risk premiums and some {comm} shipments were suspended.",
-    ("geopolitics", -1): "Security in the Black Sea improved and shipping insurers eased war-risk premiums; grain flows via the corridor and Romanian ports resume, with {n} ships carrying {comm}.",
-    ("policy", 1): "{country} announced an export ban and quota on {comm}, restricting Black Sea grain supply to world markets. Importers sought alternative origins including Romania.",
-    ("policy", -1): "Officials lifted restrictions on {comm} trade, which adds supply; Romanian farmers said imports of Ukrainian grain, {q1} million tonnes, pressure local grain prices amid oversupply.",
-    ("trade", 1): "Strong demand from importers: Egypt bought {q1} million tonnes of Black Sea {comm} in a tender, and Romanian {comm} traded at a firm FOB premium as demand surges.",
-    ("trade", -1): "Weak demand for Black Sea grain: tender purchases fell to {q1} thousand tonnes and exporters at Constanta lowered {comm} FOB offers on oversupply from Romania and Ukraine.",
-    ("opportunity", 1): "Investment: a new terminal contract will expand grain capacity at Constanta, Romania, by {q1} million tonnes a year, supporting {comm} exports amid strong demand.",
-    ("opportunity", -1): "Investment: Black Sea operators agreed a deal to expand {comm} storage capacity in Romania by {q1} million tonnes, adding ample handling space and oversupply of terminal capacity.",
+    ("production", 1): [
+        "Traders said {comm} supply is tightening after drought and heat damage in {country}. Analysts cut the {comm} harvest estimate by {q1} million tonnes to {q2} million tonnes, a lower output than expected.",
+        "Dry weather in {country} damaged the {comm} crop; the agriculture ministry lowered its output forecast to {q2} million tonnes, {q1} million below last month, and exporters at Constanta offered less.",
+        "Frost and a lack of rain hurt {comm} fields across {country}; a crop shortage is feared and estimates were cut by {q1} million tonnes.",
+    ],
+    ("production", -1): [
+        "Favourable rain lifted crop prospects in {country}. Analysts raised the {comm} harvest forecast by {q1} million tonnes to a record {q2} million tonnes, signalling ample supply for Black Sea exporters, including Romania.",
+        "A bumper {comm} harvest is expected in {country} after good weather; the estimate was raised to {q2} million tonnes, adding ample supply for Romanian and Black Sea grain markets.",
+        "Farmers in {country} report a strong harvest of {comm}; output is seen {q1} million tonnes above last year, an abundant crop for Black Sea grain trade.",
+    ],
+    ("logistics", 1): [
+        "Congestion at Constanta and on the Danube disrupted grain shipments from Romania, with vessel queues of {n} ships. Port operators halted some {comm} loadings.",
+        "Low water on the Danube halted barge traffic; {comm} cargoes for Constanta were delayed and {n} vessels waited, disrupting Romanian grain exports.",
+        "A strike at the port of Constanta suspended {comm} loadings for days, with {n} ships in the queue and Black Sea grain flows disrupted.",
+    ],
+    ("logistics", -1): [
+        "Grain shipments resume as the Black Sea corridor reopens; {n} vessels loaded {q1} million tonnes of {comm} at Constanta and Danube ports this month, easing the backlog for Romanian exporters.",
+        "The backlog at Constanta eased: {n} ships cleared and {comm} loadings resumed at full pace, improved logistics for Romanian grain.",
+        "Danube barge traffic recovered after water levels rose; {comm} deliveries to Constanta resume and freight costs ease for Romanian exporters.",
+    ],
+    ("geopolitics", 1): [
+        "A drone attack on Ukrainian Danube port infrastructure near Romania disrupted Black Sea grain trade. Insurers raised war-risk premiums and some {comm} shipments were suspended.",
+        "Missile strikes near Black Sea ports raised security risks; {comm} shipments past Romania were suspended and war-risk insurance rose.",
+        "Naval mines found near the shipping lane to Constanta halted some {comm} traffic; Black Sea grain trade disrupted as insurers raised premiums.",
+    ],
+    ("geopolitics", -1): [
+        "Security in the Black Sea improved and shipping insurers eased war-risk premiums; grain flows via the corridor and Romanian ports resume, with {n} ships carrying {comm}.",
+        "A de-escalation agreement eased risks for Black Sea shipping; {comm} cargoes via Romania resume and insurers lowered premiums.",
+        "Shipping lanes to Constanta reopened after the security alert was lifted; {comm} exports resume and war-risk premiums ease.",
+    ],
+    ("policy", 1): [
+        "{country} announced an export ban and quota on {comm}, restricting Black Sea grain supply to world markets. Importers sought alternative origins including Romania.",
+        "{country} restricted {comm} exports with new licences and a quota of {q1} million tonnes, a cut in Black Sea supply; buyers turned to Romanian grain.",
+        "Authorities in {country} suspended {comm} export licences, a restriction that tightens Black Sea grain supply and supports Romanian offers.",
+    ],
+    ("policy", -1): [
+        "Officials lifted restrictions on {comm} trade, which adds supply; Romanian farmers said imports of Ukrainian grain, {q1} million tonnes, pressure local grain prices amid oversupply.",
+        "{country} lifted its {comm} export quota, releasing {q1} million tonnes into Black Sea markets; Romanian exporters expect ample competition.",
+        "The EU eased import rules for Ukrainian {comm}; Romanian traders warn of oversupply as {q1} million tonnes enter the market.",
+    ],
+    ("trade", 1): [
+        "Strong demand from importers: Egypt bought {q1} million tonnes of Black Sea {comm} in a tender, and Romanian {comm} traded at a firm FOB premium as demand surges.",
+        "Tender demand surged as Algeria and Egypt bought Black Sea {comm}; Romanian offers firm at a premium on strong demand.",
+        "Buyers from Asia booked {q1} million tonnes of Romanian {comm}; FOB prices at Constanta firm on strong demand.",
+    ],
+    ("trade", -1): [
+        "Weak demand for Black Sea grain: tender purchases fell to {q1} thousand tonnes and exporters at Constanta lowered {comm} FOB offers on oversupply from Romania and Ukraine.",
+        "Importers held back; demand for Romanian {comm} was weak and FOB offers at Constanta fell as stocks remain ample.",
+        "A tender for Black Sea {comm} drew few buyers; weak demand lowered Romanian export prices amid oversupply.",
+    ],
+    ("opportunity", 1): [
+        "Investment: a new terminal contract will expand grain capacity at Constanta, Romania, by {q1} million tonnes a year, supporting {comm} exports amid strong demand.",
+        "A trading house signed a long-term contract for Romanian {comm}, a deal that adds firm demand of {q1} million tonnes a year.",
+        "New buyers in North Africa agreed a supply deal for Romanian {comm}; demand for Black Sea grain firms.",
+    ],
+    ("opportunity", -1): [
+        "Investment: Black Sea operators agreed a deal to expand {comm} storage capacity in Romania by {q1} million tonnes, adding ample handling space and oversupply of terminal capacity.",
+        "A new grain terminal at Constanta adds {q1} million tonnes of capacity; ample handling space eases bottlenecks for Romanian {comm}.",
+        "Investors expand silo capacity in Romania by {q1} million tonnes, easing storage constraints for {comm} and adding supply flexibility.",
+    ],
+}
+
+# How strongly the text signals the size of the move (real reports carry such cues).
+INTENSITY_CUES = {
+    1: ["Traders described the market impact as limited.", "Analysts called the change modest.",
+        "The effect on prices is seen as slight."],
+    2: ["Traders called the development significant.", "Analysts described the move as sharp.",
+        "Market participants expect a marked price reaction."],
+    3: ["Traders called it a major shock to the market.", "Analysts described the impact as severe.",
+        "Dealers spoke of a dramatic turn in the market."],
 }
 
 IRRELEVANT = [
@@ -76,13 +137,14 @@ IRRELEVANT = [
 ]
 
 
-def _text(cat, d, comm, country, rng):
-    t = TEMPLATES[(cat, d)]
+def _text(cat, d, comm, country, rng, intensity=1):
+    t = rng.choice(TEMPLATES[(cat, d)]) + " " + rng.choice(INTENSITY_CUES[int(min(3, max(1, intensity)))])
     return t.format(comm=comm, country=country, q1=round(rng.uniform(0.3, 3.0), 1),
                     q2=round(rng.uniform(5, 15), 1), n=int(rng.integers(20, 120)))
 
 
-def generate(seed: int = 7, start="2022-02-01", end="2026-11-30", effect_size: float = 0.03) -> dict:
+def generate(seed: int = 7, start="2017-01-02", end="2024-12-31", effect_size: float = 0.03,
+             events_per_day: float = 0.45) -> dict:
     """effect_size: planted log-price impact per unit of event intensity (0 = no effect)."""
     rng = np.random.default_rng(seed)
     SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
@@ -92,13 +154,14 @@ def generate(seed: int = 7, start="2022-02-01", end="2026-11-30", effect_size: f
           for a, c, k, d, i, h in ANCHORS]
     cats = list({k[0] for k in TEMPLATES})
     for day in days:
-        if rng.random() < 0.35:
+        if rng.random() < events_per_day:
             c = rng.choice(cats)
             d = int(rng.choice([-1, 1]))
             comm = rng.choice(["wheat", "wheat", "corn", "rapeseed", "sunflower"])
-            ev.append(dict(date=day, cat=c, comm=comm, dir=d, intensity=int(rng.choice([1, 1, 2])),
+            ev.append(dict(date=day, cat=c, comm=comm, dir=d, intensity=int(rng.choice([1, 1, 1, 2, 2, 3])),
                            headline=None))
     ev = pd.DataFrame(ev).sort_values("date").reset_index(drop=True)
+    ev[["date", "cat", "comm", "dir", "intensity"]].to_csv(SAMPLE_DIR / "demo_events_truth.csv", index=False)
 
     # --- prices with built-in news effect
     bdays = pd.bdate_range(pd.Timestamp(start) - pd.Timedelta(days=200), end)
@@ -107,7 +170,7 @@ def generate(seed: int = 7, start="2022-02-01", end="2026-11-30", effect_size: f
     price_rows = []
     for name, comms in inst.items():
         shock = pd.Series(0.0, index=bdays)
-        for _, e in ev[ev["comm"].isin(comms) | ((name == "WHEAT") & (ev["intensity"] == 3))].iterrows():
+        for _, e in ev[ev["comm"].isin(comms) | ((name == "WHEAT") & (ev["intensity"] == 3) & ev["headline"].notna())].iterrows():
             pos = bdays.searchsorted(e["date"])
             size = e["dir"] * e["intensity"] * effect_size
             # Planted effect profile (positive control): 20% on the event day and 80% as a
@@ -138,7 +201,7 @@ def generate(seed: int = 7, start="2022-02-01", end="2026-11-30", effect_size: f
                 body = wire_text + " " + rng.choice(["", "The report was republished.", "(Republished)"])
                 title = wire_title
             else:
-                body = _text(e["cat"], d, e["comm"], country, rng)
+                body = _text(e["cat"], d, e["comm"], country, rng, e["intensity"])
                 if spec < 0.5:
                     body = body.split(". ")[0] + "."
                 title = e["headline"] if isinstance(e["headline"], str) else f"{country} {e['comm']}: {body.split('.')[0][:90]}"

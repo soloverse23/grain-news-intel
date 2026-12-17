@@ -12,13 +12,14 @@ import numpy as np
 import pandas as pd
 
 from .decisions import Decision
-from .model import PRICE_FEATURES, _label, _make, _tune, features, outcome, paired_test
+from .model import CONF_BAND, _label, _make, _tune, features, group_cols, outcome, paired_test
 
 
 def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, panel: pd.DataFrame,
         ret: pd.DataFrame, prices: pd.DataFrame, model_name: str = "Logistic regression",
-        n_headlines: int = 3) -> dict:
-    X = features(panel, ret, instrument)
+        n_headlines: int = 3, msi_w: pd.Series | None = None) -> dict:
+    """msi_w: news signal weighted by source track records known at the cutoff."""
+    X = features(panel, ret, instrument, msi_w)
     o = outcome(dec, prices, instrument, X.index)
     D = X.join(o.rename("outcome")).dropna()
     feats = [c for c in D.columns if c != "outcome"]
@@ -33,7 +34,7 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
         return {"error": "Training labels contain one class only."}
     hp = _tune(model_name, F[:tr_end], y_tr, dec.horizon)
     p = _make(model_name, hp).fit(F[:tr_end], y_tr).predict_proba(F[cut:])[:, 1]
-    pf = [feats.index(c) for c in PRICE_FEATURES]
+    pf = [feats.index(c) for c in group_cols(feats, "price", "season")]
     hp0 = _tune("Logistic regression", F[:tr_end][:, pf], y_tr, dec.horizon)
     p0 = _make("Logistic regression", hp0).fit(F[:tr_end][:, pf], y_tr).predict_proba(F[cut:][:, pf])[:, 1]
     major = float(y_tr.mean() >= 0.5)
@@ -47,7 +48,8 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     rows["correct"] = rows["answer"] == rows["y"]
     rows["price_only_correct"] = (rows["price_only"] >= 0.5).astype(int) == rows["y"]
     rows["majority_correct"] = int(major) == rows["y"]
-    rows["msi"] = D["msi"].values[cut:]
+    rows["msi"] = D["news_msi_w"].values[cut:]
+    rows["confident"] = np.abs(rows["p"] - 0.5) >= CONF_BAND
 
     # headlines of each period, strongest weighted signal first (only those published by then)
     s = d.copy()
@@ -70,7 +72,9 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     test = paired_test(P, "model", best_base, block=block)
     return {"rows": rows, "n": len(rows), "train_start": D.index[0], "train_end": D.index[tr_end - 1],
             "cutoff": D.index[cut - 1], "test_end": D.index[-1], "hyperparameters": hp,
-            "hit": rows["correct"].mean(), "hit_price_only": rows["price_only_correct"].mean(),
+            "hit": rows["correct"].mean(), "confident_share": rows["confident"].mean(),
+            "hit_confident": rows.loc[rows["confident"], "correct"].mean() if rows["confident"].any() else np.nan,
+            "hit_price_only": rows["price_only_correct"].mean(),
             "hit_majority": rows["majority_correct"].mean(), "best_baseline": best_base,
             "test": test, "base_rate": float(y_te.mean()), "series": D.index}
 

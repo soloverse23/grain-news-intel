@@ -61,6 +61,8 @@ def recommend(batch: pd.DataFrame, hist: pd.DataFrame, price_df: pd.DataFrame,
     new.loc[new["date"] <= last, "date"] = last + pd.Timedelta(days=1)
     allf = pd.concat([hist, new[[c for c in hist.columns if c in new.columns]]], ignore_index=True)
     panels, rets = {}, {}
+    from .engine import WeightedSignal
+    ws = WeightedSignal(allf, price_df)
 
     rows = []
     for dec in load_all():
@@ -73,7 +75,7 @@ def recommend(batch: pd.DataFrame, hist: pd.DataFrame, price_df: pd.DataFrame,
             item = engine["decisions"].get((dec.key, inst))
             if bundle is None or item is None:
                 continue
-            X = features(pn, rets[dec.freq].reindex(pn.index), inst)
+            X = features(pn, rets[dec.freq].reindex(pn.index), inst, ws.msi(dec.freq, inst))
             x = X.reindex(columns=bundle["meta"]["features"]).ffill().iloc[[-1]].fillna(0)
             p = float(bundle["model"].predict_proba(x.values)[0, 1])
             conf = confidence(item["P"], item["best_model"], p)

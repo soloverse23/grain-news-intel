@@ -39,25 +39,33 @@ from .decisions import Decision
 from .prices import daily_panel
 
 MODELS = ["Logistic regression", "Gradient boosting"]
-NEWS_RULE = "News rule (sign MSI)"
-BASELINES = ["Majority baseline", "Momentum baseline", "Price-only model (ablation)"]
-PRICE_FEATURES = ["ret_l0", "mom_4", "vol_4"]
+NEWS_RULE = "News rule (sign of signal)"
+NEWS_ONLY = "News only (ablation)"
+PRICE_SEASON = "Prices & season (no news)"
+BASELINES = ["Majority baseline", "Momentum baseline", PRICE_SEASON]
+CONF_BAND = 0.10   # a call is "confident" when |p - 0.5| >= CONF_BAND (fixed in advance)
 GRIDS = {
     "Logistic regression": [{"l1_ratio": r, "alpha": a} for r in (0.0, 1.0) for a in (0.1, 1.0, 10.0)],
-    "Gradient boosting": [{"max_depth": d, "learning_rate": lr} for d in (2, 3) for lr in (0.03, 0.1)],
+    "Gradient boosting": [{"max_depth": d, "learning_rate": 0.05} for d in (2, 3)],
 }
 SCHEDULE = {"W": {"initial": 104, "min_initial": 52, "step": 13},
             "D": {"initial": 500, "min_initial": 250, "step": 60}}
+GROUPS = {"news": "news_", "price": "px_", "season": "season_"}
+
+
+def group_cols(cols, *groups) -> list[str]:
+    return [c for c in cols if any(c.startswith(GROUPS[g]) for g in groups)]
 
 
 def _make(name, hp=None):
     hp = hp or {}
-    if name in ("Logistic regression", "Price-only model (ablation)"):
-        return make_pipeline(StandardScaler(), LogisticRegression(
-            alpha=hp.get("alpha", 1.0), l1_ratio=hp.get("l1_ratio", 0.0), max_iter=3000))
-    return HistGradientBoostingClassifier(max_depth=hp.get("max_depth", 3),
-                                          learning_rate=hp.get("learning_rate", 0.05),
-                                          max_iter=150, l2_regularization=1.0, random_state=0)
+    if name == "Gradient boosting":
+        return HistGradientBoostingClassifier(max_depth=hp.get("max_depth", 2),
+                                              learning_rate=hp.get("learning_rate", 0.05),
+                                              max_iter=100, l2_regularization=1.0, random_state=0,
+                                              class_weight="balanced")
+    return make_pipeline(StandardScaler(), LogisticRegression(
+        alpha=hp.get("alpha", 1.0), l1_ratio=hp.get("l1_ratio", 0.0), max_iter=3000, class_weight="balanced"))
 
 
 def returns(prices: pd.DataFrame, freq: str) -> pd.DataFrame:
@@ -66,21 +74,43 @@ def returns(prices: pd.DataFrame, freq: str) -> pd.DataFrame:
     return np.log(px).diff()
 
 
-def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str) -> pd.DataFrame:
+def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.Series | None = None) -> pd.DataFrame:
+    """Three groups, all known at the end of period t:
+    news_   the news signal of the instrument and its recent history, its surprise relative to
+            the trailing 26 periods, risk, coverage, theme signals, media volume and tone;
+    px_     price history: last change, short and long momentum, volatility, distance of the
+            price from its one-year average (mean reversion);
+    season_ time of year (two harmonics of the week / day of the year)."""
+    daily = len(panel) > 1 and (panel.index[1] - panel.index[0]).days < 7
     X = pd.DataFrame(index=panel.index)
     own = panel.get(f"MSI_{instrument}", pd.Series(0.0, index=panel.index))
-    X["msi"], X["msi_l1"], X["msi_l2"] = own, own.shift(1), own.shift(2)
-    X["msi_sum4"] = own.rolling(4, min_periods=1).sum()
+    if daily:
+        for k in range(10):
+            X[f"news_msi_l{k}"] = own.shift(k)
+        X["news_msi_sum10"] = own.rolling(10, min_periods=1).sum()
+    else:
+        X["news_msi"], X["news_msi_l1"], X["news_msi_l2"] = own, own.shift(1), own.shift(2)
+        X["news_msi_sum4"] = own.rolling(4, min_periods=1).sum()
     mu, sd = own.rolling(26, min_periods=8).mean(), own.rolling(26, min_periods=8).std()
-    X["msi_surprise"] = ((own - mu.shift(1)) / sd.shift(1).replace(0, np.nan)).fillna(0).clip(-5, 5)
-    X["msi_top"] = panel.get(f"MSI_top_{instrument}", pd.Series(0.0, index=panel.index))
-    for c in ("MSI_all", "RI", "coverage", "articles"):
-        X[c.lower()] = panel[c]
+    X["news_surprise"] = ((own - mu.shift(1)) / sd.shift(1).replace(0, np.nan)).fillna(0).clip(-5, 5)
+    X["news_msi_w"] = own if msi_w is None else msi_w.reindex(panel.index).fillna(0)
+    X["news_msi_all"] = panel["MSI_all"]
+    X["news_risk"] = panel["RI"]
+    X["news_coverage"] = np.log1p(panel["coverage"])
     for c in panel.columns:
-        if c.startswith(("CAT_", "GNI_", "TOPIC_", "GDELT_")):
-            X[c.lower()] = panel[c]
+        if c.startswith(("CAT_", "GDELT_")):
+            X["news_" + c.lower()] = panel[c]
     r = ret[instrument].reindex(X.index) if instrument in ret else pd.Series(np.nan, index=X.index)
-    X["ret_l0"], X["mom_4"], X["vol_4"] = r, r.rolling(4).sum(), r.rolling(4).std()
+    lvl = r.fillna(0).cumsum()
+    short, long_, year = (5, 20, 250) if daily else (4, 12, 52)
+    X["px_ret_l0"] = r
+    X["px_mom_short"] = r.rolling(short).sum()
+    X["px_mom_long"] = r.rolling(long_).sum()
+    X["px_vol"] = r.rolling(long_).std()
+    X["px_dev_year"] = lvl - lvl.rolling(year, min_periods=year // 2).mean()
+    doy = X.index.dayofyear.values / 365.25
+    for k in (1, 2):
+        X[f"season_sin{k}"], X[f"season_cos{k}"] = np.sin(2 * np.pi * k * doy), np.cos(2 * np.pi * k * doy)
     return X
 
 
@@ -110,60 +140,70 @@ def _label(dec: Decision, o: np.ndarray, train_o: np.ndarray) -> np.ndarray:
 
 
 def _tune(name: str, X: np.ndarray, y: np.ndarray, gap: int) -> dict:
-    """Inner time-series CV on the outer training block only (no access to test data)."""
-    best, best_loss = GRIDS[name][0], np.inf
-    tss = TimeSeriesSplit(n_splits=3, gap=gap)
-    for hp in GRIDS[name]:
+    grid = GRIDS.get(name if name in GRIDS else "Logistic regression")
+    if len(grid) == 1 or len(y) < 60:
+        return grid[0]
+    best, best_loss = grid[0], np.inf
+    for hp in grid:
         losses = []
-        for tr, va in tss.split(X):
-            if len(set(y[tr])) < 2 or len(va) == 0:
+        for tr, va in TimeSeriesSplit(n_splits=3, gap=gap).split(X):
+            if len(set(y[tr])) < 2:
                 continue
             p = _make(name, hp).fit(X[tr], y[tr]).predict_proba(X[va])[:, 1]
-            losses.append(log_loss(y[va], np.clip(p, 1e-6, 1 - 1e-6), labels=[0, 1]))
+            losses.append(log_loss(y[va], np.clip(p, 1e-4, 1 - 1e-4), labels=[0, 1]))
         if losses and np.mean(losses) < best_loss:
             best, best_loss = hp, float(np.mean(losses))
     return best
 
 
-def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True):
-    D = X.join(o.rename("outcome")).dropna()
+def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True, msi_w_at=None):
+    """Nested, purged, expanding-window walk-forward. `msi_w_at(cutoff)` returns the news signal
+    weighted with source weights learned only from outcomes known before `cutoff`."""
+    D = X.join(o.rename("outcome")).dropna(subset=["outcome"])
+    D = D.dropna()
     feats = [c for c in D.columns if c != "outcome"]
-    pf = [feats.index(c) for c in PRICE_FEATURES]
-    O, F = D["outcome"].values, D[feats].values
+    sets = {"Logistic regression": feats, "Gradient boosting": feats,
+            NEWS_ONLY: group_cols(feats, "news"),
+            "Prices & season (no news)": group_cols(feats, "price", "season")}
+    O = D["outcome"].values
     h, sch = dec.horizon, SCHEDULE[dec.freq]
     initial = sch["initial"] if len(D) > sch["initial"] + 2 * sch["step"] else sch["min_initial"]
-    blocks, chosen = [], []
-    for start in range(initial, len(D), sch["step"]):
+    blocks, chosen, hps = [], [], {}
+    wi = feats.index("news_msi_w")
+    for bno, start in enumerate(range(initial, len(D), sch["step"])):
         tr_end = start - h
         if tr_end < sch["min_initial"] // 2:
             continue
         te = slice(start, min(start + sch["step"], len(D)))
+        Fall = D[feats].values.copy()
+        if msi_w_at is not None:   # source weights from outcomes known before the test block
+            Fall[:, wi] = msi_w_at(D.index[start]).reindex(D.index).fillna(0).values
         y_tr = _label(dec, O[:tr_end], O[:tr_end]).astype(int)
         y_te = _label(dec, O[te], O[:tr_end]).astype(int)
         b = {"t": D.index[te], "y": y_te, "outcome": O[te]}
-        for name in MODELS:
-            if len(set(y_tr)) < 2:
+        for name, cols in sets.items():
+            idx = [feats.index(c) for c in cols]
+            Ftr, Fte = Fall[:tr_end][:, idx], Fall[te][:, idx]
+            if len(set(y_tr)) < 2 or not idx:
                 b[name] = np.full(len(y_te), y_tr.mean())
                 continue
-            hp = _tune(name, F[:tr_end], y_tr, h) if tune else {}
+            kind = "Gradient boosting" if name == "Gradient boosting" else "Logistic regression"
+            if tune and (bno % 2 == 0 or name not in hps):   # re-tune every second block
+                hps[name] = _tune(kind, Ftr, y_tr, h)
+            hp = hps.get(name, {})
             chosen.append({"model": name, "block_start": str(D.index[start].date()), **hp})
-            b[name] = _make(name, hp).fit(F[:tr_end], y_tr).predict_proba(F[te])[:, 1]
-        if len(set(y_tr)) > 1:
-            hp = _tune("Logistic regression", F[:tr_end][:, pf], y_tr, h) if tune else {}
-            b["Price-only model (ablation)"] = _make("Logistic regression", hp).fit(
-                F[:tr_end][:, pf], y_tr).predict_proba(F[te][:, pf])[:, 1]
-        else:
-            b["Price-only model (ablation)"] = np.full(len(y_te), y_tr.mean())
+            b[name] = _make(kind, hp).fit(Ftr, y_tr).predict_proba(Fte)[:, 1]
         major = float(y_tr.mean() >= 0.5)
         b["Majority baseline"] = np.full(len(y_te), major)
-        up = D["ret_l0"].values[te] > 0
-        msi = D["msi"].values[te]
+        up = D["px_ret_l0"].values[te] > 0
+        msi = D["news_msi_sum10" if dec.freq == "D" else "news_msi"].values[te]
         news_up = np.where(msi > 0, 1.0, np.where(msi < 0, 0.0, np.nan))
         if dec.outcome == "return":
             mom, news = (up, news_up) if dec.op == ">" else (~up, 1 - news_up)
         else:
-            mom = D["vol_4"].values[te] > np.nanpercentile(D["vol_4"].values[:tr_end], dec.threshold)
-            news = (D["ri"].values[te] > np.nanpercentile(D["ri"].values[:tr_end], dec.threshold)).astype(float)
+            mom = D["px_vol"].values[te] > np.nanpercentile(D["px_vol"].values[:tr_end], dec.threshold)
+            news = (D["news_risk"].values[te] > np.nanpercentile(D["news_risk"].values[:tr_end],
+                                                                 dec.threshold)).astype(float)
         b["Momentum baseline"] = np.asarray(mom, dtype=float)
         b[NEWS_RULE] = np.where(np.isnan(news), major, news)
         blocks.append(pd.DataFrame(b))
@@ -173,14 +213,17 @@ def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True
     return P, evaluate(P), pd.DataFrame(chosen)
 
 
+ALL_METHODS = MODELS + [NEWS_ONLY, NEWS_RULE] + BASELINES
+
+
 def evaluate(P: pd.DataFrame) -> pd.DataFrame:
     rows = []
     y = P["y"].values
-    for name in MODELS + [NEWS_RULE] + BASELINES:
+    for name in [m for m in ALL_METHODS if m in P]:
         p = P[name].values
         hard = (p >= 0.5).astype(int)
         act, no = P["outcome"].values[hard == 1], P["outcome"].values[hard == 0]
-        t, pv = (stats.ttest_ind(act, no, equal_var=False) if len(act) > 1 and len(no) > 1 else (np.nan, np.nan))
+        conf = np.abs(p - 0.5) >= CONF_BAND
         rows.append({
             "model": name, "uses_news": name not in BASELINES, "n": len(P), "base_rate": y.mean(),
             "accuracy": accuracy_score(y, hard), "balanced_accuracy": balanced_accuracy_score(y, hard),
@@ -188,10 +231,11 @@ def evaluate(P: pd.DataFrame) -> pd.DataFrame:
             "f1": f1_score(y, hard, zero_division=0),
             "auc": roc_auc_score(y, p) if len(set(y)) > 1 and len(set(np.round(p, 6))) > 2 else np.nan,
             "brier": brier_score_loss(y, np.clip(p, 0, 1)),
+            "confident_share": float(conf.mean()),
+            "confident_accuracy": float((hard[conf] == y[conf]).mean()) if conf.any() else np.nan,
             "periods_action": int(hard.sum()),
             "mean_outcome_action": float(np.mean(act)) if len(act) else np.nan,
             "mean_outcome_no_action": float(np.mean(no)) if len(no) else np.nan,
-            "welch_t": t, "welch_p": pv,
         })
     return pd.DataFrame(rows)
 

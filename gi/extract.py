@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from . import llm, store
-from .config import fold, count_terms
+from .config import fold, count_terms, STRONG_CUES, WEAK_CUES
 from .config import (CHUNK, BEARISH_TERMS, BULLISH_TERMS, CATEGORIES, CATEGORY_TERMS, COMMODITIES,
                      COMMODITY_TERMS, EVENT_TYPES, EXTRACTION_EFFORT, EXTRACTION_MODEL, ORIGINS)
 
@@ -146,7 +146,9 @@ def lexicon_extract(text: str) -> dict:
     bull, bear = count_terms(low, BULLISH_TERMS), count_terms(low, BEARISH_TERMS)
     net = bull - bear
     direction = "bullish" if net > 0 else ("bearish" if net < 0 else "neutral")
-    intensity = 0 if net == 0 else int(min(3, 1 + abs(net) // 2))
+    # Strength comes from magnitude cues in the text, not from how many direction words it has.
+    strong, weak = count_terms(low, STRONG_CUES), count_terms(low, WEAK_CUES)
+    intensity = 0 if net == 0 else (1 if weak > strong else 3 if strong >= 2 else 2 if strong == 1 else 1)
     ro = any(w in low for w in ("romanian wheat", "romanian corn", "romania's harvest", "romanian farmers", "romanian crop", "romania exported"))
     ua = "ukrainian" in low and any(w in low for w in ("transit", "through romania", "constanta", "danube"))
     origin = "both" if ro and ua else "romanian" if ro else "ukrainian_transit" if ua else "not_applicable"

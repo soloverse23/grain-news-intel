@@ -142,6 +142,12 @@ BEARISH_TERMS = ["record", "bumper", "resume", "reopen", "surge in exports", "gl
                  "weak demand", "lowered", "improved", "fell",
                  "recolta record", "productie record", "ieftin", "scad preturile", "pretul scade", "scaderea",
                  "abundent", "excedent", "reluare", "redeschide", "productie mare"]
+# Magnitude cues: how strongly a report signals the size of the development.
+STRONG_CUES = ["major", "severe", "dramatic", "shock", "massive", "sharp", "sharply", "significant",
+               "marked", "plunge", "soar", "collapse",
+               "puternic", "semnificativ", "brusc", "masiv"]
+WEAK_CUES = ["limited", "modest", "slight", "slightly", "minor", "small", "marginal", "little",
+             "usor", "moderat", "limitat", "mic"]
 RISK_EVENT_TYPES = {"logistics_disruption", "military_or_security_incident",
                     "export_restriction", "import_restriction", "production_disruption",
                     "weather_event"}

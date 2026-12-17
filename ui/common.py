@@ -77,7 +77,7 @@ def version() -> str:
 
 @st.cache_data(show_spinner=False, max_entries=4)
 def panels(_v: str):
-    return engine.panels()
+    return engine.panels(weighted=False)
 
 
 def data_label() -> str:

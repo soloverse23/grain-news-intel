@@ -18,7 +18,8 @@ def build(effect_size: float = 0.03) -> None:
     for inst, g in pr.groupby("instrument"):
         prices.import_prices(g[["date", "close"]].to_csv(index=False).encode(), f"demo_{inst}.csv", inst)
     engine.run_corpus("lexicon")
-    engine.train_engine()
+    if os.environ.get("GI_SKIP_TRAIN") != "1":
+        engine.train_engine()
 
 
 if __name__ == "__main__":

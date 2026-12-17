@@ -54,8 +54,9 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         raise RuntimeError("Run the analysis on this dataset first.")
     f = store.read("funnel")
     fn = dict(zip(f["step"], f["n"]))
-    d, pns = engine.panels()
+    d, pns = engine.panels(weighted=False)
     p = prices.load()
+    ws = engine.WeightedSignal(d, p)
     px = prices.daily_panel(p)
     figs, steps = {}, []
     num = lambda x: f"{int(x):,}"  # noqa: E731
@@ -220,12 +221,39 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     fig.update_yaxes(autorange="reversed")
     figs["learn"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
     nyes = int(((st_["q_model"] < 0.05) & (st_["diff_model"] > 0)).sum())
+    fig = go.Figure(go.Bar(y=labs, x=st_["confident_accuracy"], orientation="h", marker_color=BLUE, showlegend=False,
+                           text=[f"{a:.0%} · {c:.0%} of dates" for a, c in zip(st_["confident_accuracy"], st_["confident_share"])],
+                           textposition="outside"))
+    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[0, 1.1])
+    figs["conf"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="share of confident calls that were right"))
+    g = [("Prices & season only", st_["price_season_bal_acc"].mean(), LIGHT), ("News only", st_["news_only_bal_acc"].mean(), BLUE),
+         ("All together", st_["bal_acc"].mean(), INK)]
+    fig = go.Figure(go.Bar(x=[v for _, v, _ in g], y=[k for k, _, _ in g], orientation="h", marker_color=[c for *_, c in g],
+                           text=[f"{v:.3f}" for _, v, _ in g], textposition="outside"))
+    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[0.45, max(0.75, max(v for _, v, _ in g) + .05)])
+    figs["groups"] = _fig(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
+    shortn = {x.name for x in load_all() if (x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2)}
+    sh = st_[st_["decision"].isin(shortn)]
+    wc = sh["confident_share"] * sh["n"]
+    conf_txt = (f"Short-horizon decisions: when confident it was right {float((sh['confident_accuracy'] * wc).sum() / wc.sum()):.0%} "
+                f"of the time ({float(wc.sum() / sh['n'].sum()):.0%} of dates).") if len(sh) else ""
     steps.append(("Learn", "Can it learn good decisions?",
                   _flow(num(len(st_)), "decision questions", "learn past → test future", f"{nyes} / {len(st_)}",
                         "where news clearly helps")
                   + "<div class='chart' id='learn'></div>"
                   + _take(f"News gave a clear, non-random gain in {nyes} of {len(st_)} cases.")
-                  + _why("Each decision is a yes/no question checked against what the price did next. Models learn "
+                  + "<h4>When it is confident, how often is it right?</h4><div class='chart' id='conf'></div>"
+                  + (_take(conf_txt) if conf_txt else "")
+                  + "<h4>What does the answer rest on?</h4><div class='chart' id='groups'></div>"
+                  + _why("A call is 'confident' when the model gives its answer at least 60% probability (fixed in "
+                         "advance). Inputs come in three groups: the news signal (sources weighted by their track "
+                         "record up to that date), price history and the time of year; 'news only' and 'prices & "
+                         "season only' are the same model given one group. "
+                         "Each decision is a yes/no question checked against what the price did next. Models learn "
                          "from the past only and are tested on the following months, moving forward in time. "
                          "Balanced accuracy averages the hit rate on both answers, so always giving the same answer "
                          "scores 0.5. 'Clear gain': better than the best no-news method, with a corrected "
@@ -238,11 +266,13 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         dec = decs.get(dk)
         if dec is None:
             continue
-        r = replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, item["best_model"])
+        r = replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, item["best_model"],
+                       msi_w=ws.msi(dec.freq, inst, cutoff))
         if "error" in r:
             mid = px[inst].dropna().index
-            r = replay.run(dec, inst, mid[int(len(mid) * .5)], d, pns[dec.freq], returns(p, dec.freq), p,
-                           item["best_model"])
+            c2 = mid[int(len(mid) * .5)]
+            r = replay.run(dec, inst, c2, d, pns[dec.freq], returns(p, dec.freq), p,
+                           item["best_model"], msi_w=ws.msi(dec.freq, inst, c2))
             if "error" in r:
                 continue
         rows = r["rows"]
@@ -250,7 +280,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         ask["items"][f"{dk}|{inst}"] = {
             "question": dec.question, "inst": inst, "freq": dec.freq, "horizon": dec.horizon,
             "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
-            "hit": r["hit"], "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
+            "hit": r["hit"], "hit_conf": None if pd.isna(r["hit_confident"]) else r["hit_confident"],
+            "n_conf": int(r["rows"]["confident"].sum()), "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
             "verdict": replay.verdict(r),
             "rows": [{"t": f"{x.period:%Y-%m-%d}", "rec": x.recommendation, "conf": round(float(x.confidence), 3),
                       "out": round(float(x.outcome), 2), "ok": bool(x.correct), "n": int(x.n_articles),
@@ -271,7 +302,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                   "<div id='verdict'></div>"
                   + _why("The model learns once from the data before the cutoff (the last periods are left out because "
                          "their outcome was not known yet). It is then frozen and asked at every later date, seeing "
-                         "only news and prices up to that date. 'Prices only' uses recent price moves alone; "
+                         "only news and prices up to that date. 'Prices & season' is the same model without news; "
                          "'usual answer' always gives the most common answer while learning.")))
 
     OUT.mkdir(exist_ok=True)
@@ -364,7 +395,7 @@ function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];
 function askAll(){const P=ASK.prices[A.inst];const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-200);
  const xs=[],ys=[];P.t.forEach((d,k)=>{if(new Date(d)>=c0){xs.push(d);ys.push(P.y[k])}});
  const map=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));const near=t=>{let d=new Date(t);for(let k=0;k<7;k++){const s=d.toISOString().slice(0,10);if(map[s]!==undefined)return map[s];d.setDate(d.getDate()-1)}return null};
- document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>Prices only<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff.</p>`;
+ document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>When confident<b>${A.hit_conf===null?'–':Math.round(A.hit_conf*100)+'%'}</b></div><div>Prices &amp; season<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff; 'when confident': the ${A.n_conf} dates with at least 60% probability.</p>`;
  Plotly.newPlot('askall',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1},hoverinfo:'skip'},
   {x:A.rows.map(r=>r.t),y:A.rows.map(r=>near(r.t)),mode:'markers',marker:{size:6,color:A.rows.map(r=>r.ok?'#2e6b30':'#9e2a2b')},text:A.rows.map(r=>r.rec),hovertemplate:'%{x}: %{text}<extra></extra>'}],
   {height:240,margin:{l:45,r:10,t:10,b:30},showlegend:false,font:{family:'Georgia, serif',size:12},
