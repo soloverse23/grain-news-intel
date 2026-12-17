@@ -10,7 +10,7 @@ from gi import charts, engine, prices, refine, store
 from gi.charts import BLUE, GREY, INK, LIGHT, RED, style
 from gi.decisions import load_all
 from gi.sources import LABELS
-from ui.common import chart, how, panels, table, takeaway, version
+from ui.common import chart, how, panels, table, takeaway, version  # noqa: F401
 
 GREEN = "#2e6b30"
 
@@ -28,8 +28,8 @@ def collect():
                      for i, c in enumerate(t.columns)])
     fig.update_layout(barmode="stack")
     chart(style(fig, "", 300, "articles"))
-    takeaway(f"{len(a):,} articles from {a['publication'].nunique():,} sources, "
-             f"{a['year'].min()}–{a['year'].max()}.")
+    takeaway(f"Busiest year: {a['year'].value_counts().idxmax()}. "
+             f"Largest source: {a['publication'].value_counts().index[0]}.")
 
 
 # ------------------------------------------------------------------ 2 clean
@@ -59,16 +59,13 @@ def relevance():
     if rel.empty:
         return
     ids = refine.final_relevant_ids(rel)
-    c = st.columns(3)
-    c[0].metric("Screened", f"{len(rel):,}")
-    c[1].metric("Relevant", f"{len(ids):,}")
-    c[2].metric("Ambiguous", f"{(rel['label'] == 'ambiguous').sum():,}")
     cl = store.read("clean", ["id", "date", "publication", "title"])
     ex = rel.merge(cl, on="id")
     pick = pd.concat([ex[ex["id"].isin(ids)].sample(min(4, len(ids)), random_state=1).assign(decision="relevant"),
                       ex[~ex["id"].isin(ids)].sample(min(3, (~ex["id"].isin(ids)).sum()), random_state=1)
                       .assign(decision="not relevant")])
-    table(pick[["decision", "title", "publication", "reason"]] if "reason" in pick else pick[["decision", "title"]])
+    st.caption("Examples")
+    table(pick, ["decision", "title"])
     takeaway(f"{len(ids) / max(len(rel), 1):.0%} of unique stories concern Romania's grain trade; "
              "the rest mention the words in another context.")
     how("Screening runs in tiers. A keyword test first discards articles without grain and Romania/Black Sea "
@@ -165,12 +162,27 @@ def _ll_verdict(ll: pd.DataFrame, unit="week") -> str:
     return "No: no lag shows a correlation beyond chance (all p ≥ 0.05)."
 
 
+def lead_verdict(inst: str) -> tuple[str, str]:
+    """Short form for the step header: (big text, label)."""
+    eng = engine.load_engine() or {}
+    ll = eng.get("evidence", {}).get(inst, {}).get("lead_lag", pd.DataFrame())
+    if ll.empty:
+        return "–", "not tested"
+    sig = ll[(ll["p_value"] < 0.05) & (ll["lag_weeks"] > 0)]
+    if len(sig):
+        k = int(sig.loc[sig["pearson_r"].abs().idxmax(), "lag_weeks"])
+        return f"{k} week{'s' if k > 1 else ''}", "news leads prices by"
+    if (ll["p_value"] < 0.05).any():
+        return "together", "news and prices move"
+    return "no link", "found beyond chance"
+
+
 def evidence(inst: str):
     eng = engine.load_engine()
     if not eng or inst not in eng.get("evidence", {}):
         return
     e = eng["evidence"][inst]
-    st.markdown("**Does the news signal lead prices?**")
+    st.markdown("**Correlation of the signal with later price changes**")
     chart(charts.lead_lag(e["lead_lag"]), 280)
     takeaway(_ll_verdict(e["lead_lag"]))
     how("For each lag k, the correlation between this week's news signal and the price change k weeks later. "
@@ -178,7 +190,7 @@ def evidence(inst: str):
         "moved first. Red bars are significant at 5%.")
     hm = e.get("heatmap")
     if hm is not None and len(hm):
-        st.markdown("**Which news variables move with later prices?**")
+        st.markdown("**Which news measures line up with later prices**")
         z = hm.values
         fig = go.Figure(go.Heatmap(z=z, x=hm.columns, y=hm.index, zmin=-.3, zmax=.3,
                                    colorscale=[[0, RED], [.5, "white"], [1, BLUE]],
@@ -194,7 +206,7 @@ def evidence(inst: str):
             "(columns). CAT_ = signed signal of one theme; GDELT_ = media volume or tone; RI = risk index.")
     es = eng.get("event_study", {})
     if len(es.get("path", [])):
-        st.markdown("**What happens to prices around strong news?**")
+        st.markdown("**Prices around strong news (day 0 = publication)**")
         chart(charts.event_path(es["path"]), 300)
         t = es["tests"]
         post = t[t["window"] == "post [+2,+5]"].set_index("direction")
@@ -229,7 +241,8 @@ def decisions():
     chart(style(fig, "", 80 + 30 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
     n_yes = (st_["news helps?"] == "yes").sum()
     takeaway(f"News adds predictive value beyond chance in {n_yes} of {len(st_)} decision × commodity cases.")
-    table(st_, ["decision", "instrument", "news helps?", "bal_acc", "no_news_bal_acc", "q_model"])
+    with st.expander("Table"):
+        table(st_, ["decision", "instrument", "news helps?", "bal_acc", "no_news_bal_acc", "q_model"])
     how("Every decision is a yes/no question checked against what the price did next (e.g. 'is the price "
         "lower in 4 weeks?'). Models are trained only on the past and tested on the following months, "
         "repeatedly (walk-forward). Balanced accuracy averages the hit rate on 'yes' and on 'no' periods, "

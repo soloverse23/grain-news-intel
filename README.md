@@ -41,3 +41,17 @@ control: exported article text is licensed content).
 *Overview → Load demonstration data* generates a synthetic corpus in ProQuest export format
 (fictional sources) and synthetic prices with a planted, delayed news effect (positive control).
 It exercises every stage. Results on this data have no empirical meaning.
+
+
+## Website (Vercel)
+
+The interactive app (Streamlit) needs a running Python server. For a public website the
+same nine-step flow is exported as a static page, with all charts and the "Ask the system"
+replays precomputed:
+
+    python -m gi.site crawl      # or: demo
+    git add site && git commit -m "Update website" && git push
+
+Vercel serves the `site/` folder (see `vercel.json`): import the GitHub repository in
+Vercel, keep the defaults, deploy. Rebuild and push after each new analysis run.
+The page shows headlines, dates and source names only; no article text is published.

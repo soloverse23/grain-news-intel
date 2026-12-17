@@ -1,7 +1,6 @@
 """The single guided flow: from collected news to a tested decision, one step at a time."""
 from __future__ import annotations
 
-import html
 from datetime import date
 
 import pandas as pd
@@ -13,32 +12,34 @@ from ui.common import setup
 from ui.replay_view import view as ask_view
 
 setup()
+ss = st.session_state
 
 # ------------------------------------------------------------------ dataset
-ss = st.session_state
 if "dataset" not in ss:
     config.set_dataset("crawl")
-    has_crawl = engine.engine_file().exists()
-    ss.dataset = "crawl" if has_crawl else "demo"
+    ss.dataset = "crawl" if engine.engine_file().exists() else "demo"
 config.set_dataset(ss.dataset)
 
+# (short name, question the step answers)
 STEPS = [
-    ("Collect", "Collect news and prices"),
-    ("Clean", "Clean and merge copies"),
-    ("Relevant", "Keep what is relevant"),
-    ("Understand", "Understand each article"),
-    ("Sources", "Score the sources"),
-    ("Signal", "Turn news into a weekly signal"),
-    ("Compare", "Compare news with prices"),
-    ("Learn", "Learn decisions from the past"),
-    ("Ask", "Ask the system"),
+    ("Collect", "What news is there?"),
+    ("Clean", "How many different stories?"),
+    ("Relevant", "Which stories matter?"),
+    ("Understand", "What does each story say?"),
+    ("Sources", "Which sources are worth more?"),
+    ("Signal", "What did the news say each week?"),
+    ("Compare", "Does news move before prices?"),
+    ("Learn", "Can it learn good decisions?"),
+    ("Ask", "Would it have advised you well?"),
 ]
 ss.setdefault("i", 0)
 
-top1, top2 = st.columns([3, 2])
-top1.markdown("### From grain news to decisions")
-pick = top2.selectbox("Data", list(config.DATASETS), index=list(config.DATASETS).index(ss.dataset),
-                      format_func=config.DATASETS.get, label_visibility="collapsed")
+# ------------------------------------------------------------------ header
+h1, h2 = st.columns([5, 2], vertical_alignment="bottom")
+h1.markdown("<div class='apptitle'>Grain news → market decisions</div>"
+            "<div class='appsub'>Romania's grain trade · does the news help decide?</div>", unsafe_allow_html=True)
+pick = h2.selectbox("Data", list(config.DATASETS), index=list(config.DATASETS).index(ss.dataset),
+                    format_func=config.DATASETS.get)
 if pick != ss.dataset:
     ss.dataset = pick
     st.cache_data.clear()
@@ -50,164 +51,122 @@ if sel is not None and sel != ss.i:
     ss.i = sel
     st.rerun()
 i = ss.i
+st.progress((i + 1) / len(STEPS))
+st.markdown(f"<div class='stepno'>Step {i + 1} of {len(STEPS)}</div><h2 class='stepq'>{STEPS[i][1]}</h2>",
+            unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ building blocks
-def flow(inp: str, does: str, out: str):
-    """Three boxes: what goes in, what the system does, what comes out."""
-    box = ("<div style='flex:1 1 180px;border:1px solid #d9d9d9;border-radius:4px;padding:.55rem .7rem;"
-           "background:{bg}'><div style='font-size:.72rem;color:#8a8a8a;text-transform:uppercase;"
-           "letter-spacing:.05em'>{h}</div><div style='margin-top:.15rem'>{t}</div></div>")
-    arrow = "<div style='align-self:center;color:#8a8a8a;padding:0 .1rem'>→</div>"
+def flow(a_num: str, a_lab: str, verb: str, b_num: str, b_lab: str):
+    """One line: what goes in → what the system does → what comes out."""
     st.markdown(
-        "<div style='display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0 1rem 0'>"
-        + box.format(bg="#ffffff", h="In", t=inp) + arrow
-        + box.format(bg="#f5f5f3", h="The system", t=does) + arrow
-        + box.format(bg="#ffffff", h="Out", t=out) + "</div>", unsafe_allow_html=True)
-
-
-def nav():
-    st.divider()
-    c1, _, c3 = st.columns([1, 2, 1])
-    if i > 0 and c1.button(f"← {STEPS[i - 1][0]}", width="stretch"):
-        ss.i -= 1
-        st.rerun()
-    if i < len(STEPS) - 1 and c3.button(f"{STEPS[i + 1][0]} →", type="primary", width="stretch"):
-        ss.i += 1
-        st.rerun()
+        f"<div class='flow'><div class='fbox'><div class='fnum'>{a_num}</div><div class='flab'>{a_lab}</div></div>"
+        f"<div class='fverb'>{verb}</div>"
+        f"<div class='fbox out'><div class='fnum'>{b_num}</div><div class='flab'>{b_lab}</div></div></div>",
+        unsafe_allow_html=True)
 
 
 def n(x) -> str:
-    return f"{int(x):,}" if pd.notna(x) else "–"
+    return f"{int(x):,}" if x is not None and pd.notna(x) else "–"
 
 
-def funnel() -> dict:
-    f = store.read("funnel")
-    return dict(zip(f["step"], f["n"])) if len(f) else {}
-
-
+f = store.read("funnel")
+fn = dict(zip(f["step"], f["n"])) if len(f) else {}
 METHOD = "llm" if llm.available() else "lexicon"
-st.markdown(f"<p class='step'>Step {i + 1} of {len(STEPS)}</p>", unsafe_allow_html=True)
-st.subheader(STEPS[i][1])
-fn = funnel()
 
-# ------------------------------------------------------------------ 1 collect
+# ------------------------------------------------------------------ steps
 if i == 0:
     a = store.count("articles")
     srcs = store.query("SELECT count(DISTINCT publication) n FROM articles")["n"].iloc[0] if a else 0
-    p = prices.load()
-    pinfo = ", ".join(sorted(p["instrument"].unique())) if len(p) else "none"
-    src_txt = ("GDELT global news index, 2017–2024: headlines about grain and Romania / the Black Sea"
-               if ss.dataset == "crawl" else "Synthetic news archive with a planted price effect (test data)")
-    flow(src_txt, "Searches the index day by day, keeps each article's headline, date, source and language. "
-         "Downloads daily futures prices.", f"<b>{n(a)}</b> articles from <b>{n(srcs)}</b> sources · prices: {pinfo}")
+    crawl = ss.dataset == "crawl"
+    flow("2017–2024" if crawl else "test archive", "GDELT news index" if crawl else "synthetic news + prices",
+         "search: grain × Romania", n(a), f"articles · {n(srcs)} sources")
     sections.collect()
-    with st.expander("How the engine works here"):
-        st.markdown("The search runs once per day of history, so busy days are not cut off by the index's "
-                    "limit of 250 results per request. Only public listings are used (headline, link, date, "
-                    "source); full pages are not downloaded unless approved. Reuters is searched separately "
-                    "and kept as its own source. Prices are CBOT wheat and corn futures, a proxy for "
-                    "Romanian export prices.")
-    if ss.dataset == "crawl":
-        with st.expander("Run / update"):
+    with st.expander("Why"):
+        st.markdown("The index is searched one day at a time, so busy days are not cut off. Only public "
+                    "listings are kept (headline, date, source, link). Prices: CBOT wheat and corn futures, "
+                    "a proxy for Romanian export prices." if crawl else
+                    "A synthetic archive in which news has a known, delayed effect on prices. It checks that "
+                    "the method finds an effect when one exists.")
+    if crawl:
+        with st.expander("Update"):
             status = backfill.job_status()
-            st.caption(f"Collection: {status[:200] or 'not started'}")
+            st.caption(f"Collection: {status[:160] or 'not started'}")
             c1, c2 = st.columns(2)
-            a0 = c1.date_input("From", date(2017, 1, 1))
-            b0 = c2.date_input("To", date(2024, 12, 31))
+            a0, b0 = c1.date_input("From", date(2017, 1, 1)), c2.date_input("To", date(2024, 12, 31))
             if not status.startswith("running") and st.button("Collect / continue"):
                 backfill.start_job(a0.isoformat(), b0.isoformat())
                 st.rerun()
-            if store.count("frontier") and st.button("Add everything collected so far to the corpus"):
+            if store.count("frontier") and st.button("Add collected articles"):
                 backfill.promote_metadata()
                 if not store.count("prices"):
                     prices.download_proxies(a0.isoformat())
                 st.rerun()
 
-# ------------------------------------------------------------------ 2 clean
 elif i == 1:
     dup = 1 - fn.get("after_near_dedup", 0) / max(fn.get("after_preprocessing", 1), 1)
-    flow(f"<b>{n(fn.get('collected'))}</b> articles",
-         "Cleans the text, drops invalid dates and other languages, then finds copies of the same story "
-         "(exact and near-identical) and keeps the earliest.",
-         f"<b>{n(fn.get('after_near_dedup'))}</b> unique stories ({dup:.0%} were copies)")
+    flow(n(fn.get("collected")), "articles", "merge copies", n(fn.get("after_near_dedup")),
+         f"stories · {dup:.0%} were copies")
     sections.clean()
 
-# ------------------------------------------------------------------ 3 relevance
 elif i == 2:
-    flow(f"<b>{n(fn.get('after_near_dedup'))}</b> unique stories",
-         "Checks each story: is it about Romania's grain production or trade? Words alone are not enough "
-         "('Romania' and 'corn' can appear in a sports story).",
-         f"<b>{n(fn.get('relevant'))}</b> relevant stories")
+    flow(n(fn.get("after_near_dedup")), "stories", "keep Romania-grain topics", n(fn.get("relevant")),
+         "relevant stories")
     sections.relevance()
 
-# ------------------------------------------------------------------ 4 understand
 elif i == 3:
-    flow(f"<b>{n(fn.get('relevant'))}</b> relevant stories",
-         "Reads each story: theme, commodity, and whether it points to higher prices (bullish) or lower "
-         "(bearish), with a strength from 0 to 3.",
-         f"<b>{n(fn.get('extracted'))}</b> coded stories")
+    d, _ = sections.panels(sections.version())
+    up = (d["direction"] == "bullish").mean() if len(d) else 0
+    dn = (d["direction"] == "bearish").mean() if len(d) else 0
+    flow(n(fn.get("relevant")), "relevant stories", "read: theme · up / down", f"{up:.0%} / {dn:.0%}",
+         "point to higher / lower prices")
     sections.coding()
 
-# ------------------------------------------------------------------ 5 sources
 elif i == 4:
     sis = engine.load_sis()
-    k = int(sis["table"]["eligible"].sum()) if sis else 0
-    flow(f"<b>{n(fn.get('extracted'))}</b> coded stories, grouped by source",
-         "Rates every source on relevance, concrete facts, and being first with a story.",
-         f"<b>{k}</b> sources ranked; their score becomes their weight in the signal")
+    t = sis["table"] if sis else pd.DataFrame()
+    e = t[t["eligible"]].sort_values("SIS", ascending=False) if len(t) else t
+    flow(n(len(t)), "sources", "score usefulness", e["source"].iloc[0] if len(e) else "–", "most useful source")
     sections.sources()
 
-# ------------------------------------------------------------------ 6 signal
 elif i == 5:
     insts = sorted(prices.load()["instrument"].unique()) if store.count("prices") else []
-    flow(f"<b>{n(fn.get('extracted'))}</b> coded stories",
-         "Adds up each week's stories per commodity: direction × strength × source weight.",
-         "one number per week and commodity: the news signal")
+    _, pns = sections.panels(sections.version())
+    flow(n(fn.get("extracted")), "coded stories", "sum per week", n(len(pns["W"])), "weeks of signal")
     if insts:
-        inst = st.radio("Commodity", insts, horizontal=True, key="inst_sig")
-        sections.indicators(inst)
+        sections.indicators(st.radio("Commodity", insts, horizontal=True, key="inst_sig"))
 
-# ------------------------------------------------------------------ 7 compare
 elif i == 6:
     eng = engine.load_engine() or {}
     insts = eng.get("instruments", [])
-    flow("weekly news signal + weekly price changes",
-         "Tests whether the signal moves before prices (useful), with them, or after them (no use).",
-         "correlations by lag, and price reaction around strong news")
     if insts:
         inst = st.radio("Commodity", insts, horizontal=True, key="inst_cmp")
+        v = sections.lead_verdict(inst)
+        flow("signal", "+ prices", "compare timing", v[0], v[1])
         sections.evidence(inst)
 
-# ------------------------------------------------------------------ 8 learn
 elif i == 7:
     eng = engine.load_engine() or {}
-    nd = len(eng.get("decisions", {}))
-    flow(f"news signals and prices · <b>{nd}</b> decision × commodity questions",
-         "For each question (sell now? hedge? store?), learns from the past only, then answers for the "
-         "following months it has not seen, and repeats moving forward in time.",
-         "how often it was right, compared with deciding without news")
+    s = engine.summary_table(eng) if eng.get("decisions") else pd.DataFrame()
+    yes = int(((s["q_model"] < 0.05) & (s["diff_model"] > 0)).sum()) if len(s) else 0
+    flow(n(len(s)), "decision questions", "learn past → test future", f"{yes} / {len(s)}",
+         "where news clearly helps")
     sections.decisions()
 
-# ------------------------------------------------------------------ 9 ask
 elif i == 8:
-    flow("a question, a commodity, and a date in the past",
-         "Answers with what it had learned up to the cutoff and the news up to that date only.",
-         "its answer, then what really happened — and its record over all dates")
     ask_view()
 
-# ------------------------------------------------------------------ run / update (steps 2-8)
+# ------------------------------------------------------------------ update (advanced, collapsed)
 if 1 <= i <= 7:
-    with st.expander("Run / update this step"):
-        st.caption("Recomputes this step on the current data (" + config.DATASETS[ss.dataset] + "). "
-                   "Method: " + ("Claude" if METHOD == "llm" else "keyword baseline (Claude not connected)") + ".")
+    with st.expander("Update"):
         ok = True
         if METHOD == "llm" and i in (2, 3):
             est = (refine.plan_relevance(METHOD).get("estimate", {}) if i == 2
                    else extract.plan_extraction(refine.final_relevant_ids(store.read("relevance"))))
-            st.caption(f"Estimated Claude cost: ${est.get('usd_batch', 0):,.2f} (batch).")
-            ok = st.checkbox("I accept this cost and the licence allows it")
-        if st.button("Run", disabled=not ok):
+            st.caption(f"Claude cost estimate: ${est.get('usd_batch', 0):,.2f}")
+            ok = st.checkbox("Accept cost (and licence allows it)")
+        st.caption("Method: " + ("Claude" if METHOD == "llm" else "keyword rules (Claude not connected)"))
+        if st.button("Recompute this step", disabled=not ok):
             with st.status("Running") as s:
                 if i == 1:
                     refine.preprocess()
@@ -223,9 +182,18 @@ if 1 <= i <= 7:
                 elif i in (5, 6):
                     engine.compute_evidence()
                 elif i == 7:
-                    engine.train_decisions(progress=lambda m, f: s.update(label=m))
+                    engine.train_decisions(progress=lambda m, fr: s.update(label=m))
                 s.update(label="Done", state="complete")
             st.cache_data.clear()
             st.rerun()
 
-nav()
+# ------------------------------------------------------------------ back / next
+st.write("")
+c1, _, c3 = st.columns([2, 1, 2])
+if i > 0 and c1.button(f"← {STEPS[i - 1][0]}", width="stretch"):
+    ss.i -= 1
+    st.rerun()
+if i < len(STEPS) - 1 and c3.button(f"Next: {STEPS[i + 1][0]} →", type="primary", width="stretch"):
+    ss.i += 1
+    st.rerun()
+st.page_link("ui/details.py", label="Detailed tables")

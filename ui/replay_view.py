@@ -125,7 +125,7 @@ def view():
     takeaway(replay.verdict(r) + (f" Difference in balanced accuracy {t['diff']:+.2f} "
                                    f"(95% interval {t['ci_low']:+.2f} to {t['ci_high']:+.2f})."
                                    if pd.notna(t.get("p_value")) else ""))
-    with st.expander("How the engine works here"):
+    with st.expander("Why"):
         st.markdown(
             f"The model ({model}) learns once from {r['train_start']:%b %Y} to {r['train_end']:%b %Y}. "
             f"The last {dec.horizon} {unit} before the cutoff are left out, because their outcome was not "

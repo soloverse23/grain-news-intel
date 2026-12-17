@@ -20,6 +20,7 @@ setup()
 PAGES = ["Overview", "1  Data collection", "2  Refinement", "3  Extraction", "4  Source evaluation",
          "5  Indicators", "6  Market evidence", "7  Decision models", "8  New articles",
          "9  Validation", "Reports", "Settings"]
+st.page_link("ui/flow.py", label="← Back to the analysis")
 page = st.selectbox("Detailed view", PAGES, index=0)
 
 

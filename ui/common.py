@@ -8,17 +8,30 @@ from gi import charts, engine, store
 from gi.config import WORKSPACE
 
 CSS = """<style>
-#MainMenu, footer, [data-testid="stToolbar"] {visibility: hidden;}
-h1 {font-weight: 400; font-size: 1.6rem;} h2, h3, h4, h5 {font-weight: 400;}
-[data-testid="stMetricValue"] {font-size: 1.35rem;}
-.block-container {padding-top: 3.2rem; max-width: 980px;}
-.step {color: #8a8a8a; font-size: 0.8rem; letter-spacing: .04em; text-transform: uppercase; margin-bottom: -.4rem;}
-.take {border-left: 3px solid #1f4e79; padding: .2rem .7rem; margin: .3rem 0 1rem 0;}
-.ok {color: #2e6b30;} .bad {color: #9e2a2b;}
+#MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"] {visibility: hidden;}
+.block-container {padding-top: 1.6rem; max-width: 900px;}
+h1, h2, h3, h4, h5 {font-weight: 400;}
+.apptitle {font-size: 1.25rem; line-height: 1.2;}
+.appsub {color: #8a8a8a; font-size: .85rem;}
+.stepno {color: #8a8a8a; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; margin-top: .6rem;}
+h2.stepq {font-size: 1.55rem; margin: .1rem 0 .4rem 0; padding: 0;}
+.flow {display: flex; align-items: stretch; gap: .5rem; margin: .4rem 0 1.1rem 0; flex-wrap: wrap;}
+.fbox {flex: 1 1 140px; border: 1px solid #d9d9d9; border-radius: 4px; padding: .55rem .8rem;}
+.fbox.out {border-color: #1f4e79; background: #f4f7fb;}
+.fnum {font-size: 1.45rem; line-height: 1.25;}
+.flab {color: #6b6b6b; font-size: .82rem;}
+.fverb {flex: 0 1 auto; align-self: center; color: #1f4e79; font-size: .85rem; padding: 0 .2rem;}
+.fverb:before {content: "→ "; } .fverb:after {content: " →";}
+.take {border-left: 3px solid #1f4e79; padding: .25rem .8rem; margin: .2rem 0 1rem 0; font-size: 1.02rem;}
+.step {color: #8a8a8a; font-size: .8rem; letter-spacing: .04em; text-transform: uppercase;}
+[data-testid="stMetricValue"] {font-size: 1.3rem;}
 @media (max-width: 640px) {
-  .block-container {padding-left: .8rem; padding-right: .8rem; padding-top: 3.6rem;}
-  h1 {font-size: 1.3rem;}
-  [data-testid="stMetricValue"] {font-size: 1.1rem;}
+  .block-container {padding: 1rem .8rem 2rem .8rem;}
+  h2.stepq {font-size: 1.25rem;}
+  .fnum {font-size: 1.2rem;}
+  .fverb {flex-basis: 100%; text-align: center;}
+  .fverb:before, .fverb:after {content: "";}
+  .fverb:before {content: "↓ ";}
 }
 </style>"""
 
@@ -33,7 +46,7 @@ def takeaway(text: str):
 
 
 def how(text: str):
-    with st.expander("How the engine works here"):
+    with st.expander("Why"):
         st.markdown(text)
 
 

@@ -1,0 +1,381 @@
+"""Static website export (for Vercel or any static host).
+
+Builds site/index.html: the same nine-step flow as the app, with charts and the
+"Ask the system" step precomputed from the current dataset. No server is needed.
+
+  python -m gi.site [crawl|demo]
+"""
+from __future__ import annotations
+
+import html
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+from . import charts, config, engine, prices, refine, replay, store
+from .charts import BLUE, GREY, INK, LIGHT, RED, style
+from .decisions import load_all
+from .model import returns
+
+OUT = config.ROOT / "site"
+GREEN = "#2e6b30"
+
+
+def _fig(fig: go.Figure, height: int | None = None) -> dict:
+    if height:
+        fig.update_layout(height=height)
+    fig.update_layout(legend=dict(orientation="h", y=-0.25, x=0), margin=dict(l=50, r=10, t=10, b=40))
+    return json.loads(fig.to_json())
+
+
+def _flow(a, al, verb, b, bl) -> str:
+    return (f"<div class='flow'><div class='fbox'><div class='fnum'>{a}</div><div class='flab'>{al}</div></div>"
+            f"<div class='fverb'>{verb}</div><div class='fbox out'><div class='fnum'>{b}</div>"
+            f"<div class='flab'>{bl}</div></div></div>")
+
+
+def _take(t: str) -> str:
+    return f"<div class='take'>{t}</div>"
+
+
+def _why(t: str) -> str:
+    return f"<details><summary>Why</summary><div>{t}</div></details>"
+
+
+def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
+    if dataset:
+        config.set_dataset(dataset)
+    eng, sis = engine.load_engine(), engine.load_sis()
+    if not eng or not sis:
+        raise RuntimeError("Run the analysis on this dataset first.")
+    f = store.read("funnel")
+    fn = dict(zip(f["step"], f["n"]))
+    d, pns = engine.panels()
+    p = prices.load()
+    px = prices.daily_panel(p)
+    figs, steps = {}, []
+    num = lambda x: f"{int(x):,}"  # noqa: E731
+
+    # 1 collect
+    a = store.query("SELECT substr(date, 1, 4) AS year, publication FROM articles")
+    top = a["publication"].value_counts().index[:6]
+    a["source"] = a["publication"].where(a["publication"].isin(top), "other")
+    t = a.groupby(["year", "source"]).size().unstack(fill_value=0)
+    fig = go.Figure([go.Bar(x=t.index, y=t[c], name=c, marker_color=LIGHT if c == "other" else charts.SERIES[k % 6])
+                     for k, c in enumerate(t.columns)])
+    fig.update_layout(barmode="stack")
+    figs["collect"] = _fig(style(fig, "", 300, "articles"))
+    crawl = config.dataset() == "crawl"
+    busiest = a["year"].value_counts().idxmax()
+    steps.append(("Collect", "What news is there?",
+                  _flow("2017–2024" if crawl else "test archive", "GDELT news index" if crawl else "synthetic news + prices",
+                        "search: grain × Romania", num(len(a)), f"articles · {a['publication'].nunique()} sources")
+                  + "<div class='chart' id='collect'></div>"
+                  + _take(f"Busiest year: {busiest}. Largest source: {a['publication'].value_counts().index[0]}.")
+                  + _why("The news index is searched day by day for grain terms together with Romania or the Black "
+                         "Sea. Only public listings are kept: headline, date, source, link. Prices are CBOT wheat "
+                         "and corn futures, a proxy for Romanian export prices." if crawl else
+                         "A synthetic archive in which news has a known, delayed effect on prices. It checks that the "
+                         "method finds an effect when one exists.")))
+
+    # 2 clean
+    dup = 1 - fn.get("after_near_dedup", 0) / max(fn.get("after_preprocessing", 1), 1)
+    ff = f[f["step"].isin(["collected", "after_preprocessing", "after_exact_dedup", "after_near_dedup"])]
+    lab = {"collected": "collected", "after_preprocessing": "valid date and language",
+           "after_exact_dedup": "exact copies removed", "after_near_dedup": "near-copies removed"}
+    fig = go.Figure(go.Bar(x=ff["n"], y=ff["step"].map(lab), orientation="h", marker_color=BLUE,
+                           text=[f"{v:,}" for v in ff["n"]], textposition="auto"))
+    fig.update_yaxes(autorange="reversed")
+    figs["clean"] = _fig(style(fig, "", 220))
+    steps.append(("Clean", "How many different stories?",
+                  _flow(num(fn.get("collected", 0)), "articles", "merge copies", num(fn.get("after_near_dedup", 0)),
+                        f"stories · {dup:.0%} were copies")
+                  + "<div class='chart' id='clean'></div>"
+                  + _take(f"{dup:.0%} of articles repeat a story already published (syndication, re-posts).")
+                  + _why("Exact copies have identical text. Near-copies are published within 7 days and share most "
+                         "word pairs (cosine similarity ≥ 0.8). Each story keeps its earliest version; the number "
+                         "of copies is kept as a measure of how widely it spread.")))
+
+    # 3 relevance
+    rel = store.read("relevance")
+    ids = refine.final_relevant_ids(rel)
+    cl = store.read("clean", ["id", "title"])
+    ex = rel.merge(cl, on="id")
+    yes = ex[ex["id"].isin(ids)].sample(min(4, len(ids)), random_state=1)
+    no = ex[~ex["id"].isin(ids)]
+    no = no.sample(min(3, len(no)), random_state=1)
+    rows = "".join(f"<tr><td class='{c}'>{w}</td><td>{html.escape(str(ti))}</td></tr>"
+                   for c, w, ti in [("ok", "kept", x) for x in yes["title"]] + [("bad", "dropped", x) for x in no["title"]])
+    steps.append(("Relevant", "Which stories matter?",
+                  _flow(num(fn.get("after_near_dedup", 0)), "stories", "keep Romania-grain topics",
+                        num(len(ids)), "relevant stories")
+                  + f"<table class='ex'>{rows}</table>"
+                  + _take(f"{len(ids) / max(len(rel), 1):.0%} of stories are about Romania's grain sector or trade.")
+                  + _why("A quick keyword test removes stories without grain and Romania/Black Sea terms. The rest are "
+                         "judged on whether they concern Romanian grain production, trade, logistics or policy "
+                         "(with Claude when connected, otherwise transparent keyword rules).")))
+
+    # 4 understand
+    q = d.assign(q=d["date"].dt.to_period("Q").astype(str)).groupby(["q", "direction"]).size().unstack(fill_value=0)
+    fig = go.Figure()
+    for k, c in (("bullish", BLUE), ("bearish", RED), ("neutral", LIGHT)):
+        if k in q:
+            fig.add_trace(go.Bar(x=q.index, y=q[k], name={"bullish": "points up", "bearish": "points down",
+                                                           "neutral": "neutral"}[k], marker_color=c))
+    fig.update_layout(barmode="stack")
+    figs["understand"] = _fig(style(fig, "", 280, "stories per quarter"))
+    up, dn = (d["direction"] == "bullish").mean(), (d["direction"] == "bearish").mean()
+    topc = d["primary_category"].value_counts()
+    steps.append(("Understand", "What does each story say?",
+                  _flow(num(len(d)), "relevant stories", "read: theme · up / down", f"{up:.0%} / {dn:.0%}",
+                        "point to higher / lower prices")
+                  + "<div class='chart' id='understand'></div>"
+                  + _take(f"Most common theme: {topc.index[0]} ({topc.iloc[0] / len(d):.0%} of stories).")
+                  + _why("Each story is coded for theme (production, trade, geopolitics, logistics, policy, "
+                         "opportunity), commodity, and whether it points to higher prices (e.g. export ban, drought) "
+                         "or lower (e.g. record harvest), with a strength from 0 to 3.")))
+
+    # 5 sources
+    tt = sis["table"]
+    e = tt[tt["eligible"]].sort_values("SIS")
+    fig = go.Figure(go.Bar(x=e["SIS"], y=e["source"], orientation="h", marker_color=BLUE,
+                           text=e["SIS"].round(2), textposition="auto"))
+    figs["sources"] = _fig(style(fig, "", 60 + 26 * len(e), xtitle="usefulness score (0–1)"))
+    expl = "".join(f"<option value='{k}'>{html.escape(s)}</option>" for k, s in enumerate(e["source"][::-1]))
+    expl_txt = json.dumps(list(e["explanation"][::-1]))
+    steps.append(("Sources", "Which sources are worth more?",
+                  _flow(num(len(tt)), "sources", "score usefulness", html.escape(e["source"].iloc[-1]), "most useful")
+                  + "<div class='chart' id='sources'></div>"
+                  + f"<select id='srcsel' onchange='srcExplain()'>{expl}</select><p id='srcexp' class='small'></p>"
+                  + f"<script>const SRCEXP={expl_txt};</script>"
+                  + _take("A source's score becomes its weight when the week's news is added up.")
+                  + _why("Three criteria, each scaled 0–1 across sources: share of relevant articles, concrete facts "
+                         "per article (quantities, places, events), and how often the source is first with a story. "
+                         "Small sources are pulled towards the average so a few lucky articles cannot top the list.")))
+
+    # 6 signal
+    insts = eng["instruments"]
+    for inst in insts:
+        col = f"MSI_{inst}"
+        pn = pns["W"]
+        fig = go.Figure()
+        if col in pn:
+            fig.add_trace(go.Bar(x=pn.index, y=pn[col], name="news signal", opacity=.55,
+                                 marker_color=np.where(pn[col] >= 0, BLUE, RED)))
+        if inst in px:
+            s = px[inst].dropna()
+            fig.add_trace(go.Scatter(x=s.index, y=s, name=f"{inst} price", yaxis="y2", line=dict(color=INK, width=1.2)))
+        fig.update_layout(yaxis2=dict(overlaying="y", side="right", showgrid=False))
+        figs[f"signal_{inst}"] = _fig(style(fig, "", 320, "weekly news signal"))
+    tabs = "".join(f"<button class='tab' onclick=\"showInst('signal','{i}',this)\">{i}</button>" for i in insts)
+    steps.append(("Signal", "What did the news say each week?",
+                  _flow(num(len(d)), "coded stories", "sum per week", num(len(pns["W"])), "weeks of signal")
+                  + f"<div class='tabs'>{tabs}</div>"
+                  + "".join(f"<div class='chart inst-signal' data-inst='{i}' id='signal_{i}'></div>" for i in insts)
+                  + _take("Blue weeks: the news pointed to higher prices; red: lower. The line is the price.")
+                  + _why("Each week: sum over its stories of direction (+1 up, −1 down) × strength (0–3) × source "
+                         "weight. One number per week and commodity.")))
+
+    # 7 compare
+    vtxt = {}
+    for inst in insts:
+        ev = eng["evidence"][inst]
+        figs[f"ll_{inst}"] = _fig(charts.lead_lag(ev["lead_lag"]), 260)
+        ll = ev["lead_lag"]
+        sig = ll[(ll["p_value"] < 0.05) & (ll["lag_weeks"] > 0)]
+        if len(sig):
+            r = sig.loc[sig["pearson_r"].abs().idxmax()]
+            vtxt[inst] = (f"Yes for {inst}: the signal is followed by price moves {int(r['lag_weeks'])} week(s) later "
+                          f"(r = {r['pearson_r']:.2f}).")
+        elif (ll["p_value"] < 0.05).any():
+            vtxt[inst] = f"Partly for {inst}: news and prices move together, but news does not lead."
+        else:
+            vtxt[inst] = f"No for {inst}: no lag shows a link beyond chance."
+    es = eng.get("event_study", {})
+    if len(es.get("path", [])):
+        figs["event"] = _fig(charts.event_path(es["path"]), 280)
+    tabs = "".join(f"<button class='tab' onclick=\"showInst('ll','{i}',this)\">{i}</button>" for i in insts)
+    steps.append(("Compare", "Does news move before prices?",
+                  _flow("signal", "+ prices", "compare timing", "lead · lag", "correlation by week")
+                  + f"<div class='tabs'>{tabs}</div>"
+                  + "".join(f"<div class='inst-ll' data-inst='{i}'><div class='chart' id='ll_{i}'></div>"
+                            f"{_take(vtxt[i])}</div>" for i in insts)
+                  + ("<h4>Prices around strong news (day 0 = publication)</h4><div class='chart' id='event'></div>"
+                     if "event" in figs else "")
+                  + _why("Bars right of zero: the signal this week vs. price change k weeks later — what a useful "
+                         "signal needs. Left of zero: prices moved first. Red bars are significant at 5%. The lower "
+                         "chart averages price changes beyond normal drift around strong news.")))
+
+    # 8 learn
+    st_ = engine.summary_table(eng)
+    labs = st_["decision"].str.replace(" (daily)", "", regex=False) + " · " + st_["instrument"]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=labs, x=st_["no_news_bal_acc"], name="without news", orientation="h", marker_color=LIGHT))
+    fig.add_trace(go.Bar(y=labs, x=st_["bal_acc"], name="with news", orientation="h", marker_color=BLUE))
+    fig.add_vline(x=.5, line_dash="dot", line_color=GREY)
+    fig.update_yaxes(autorange="reversed")
+    figs["learn"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="balanced accuracy (0.5 = coin flip)"))
+    nyes = int(((st_["q_model"] < 0.05) & (st_["diff_model"] > 0)).sum())
+    steps.append(("Learn", "Can it learn good decisions?",
+                  _flow(num(len(st_)), "decision questions", "learn past → test future", f"{nyes} / {len(st_)}",
+                        "where news clearly helps")
+                  + "<div class='chart' id='learn'></div>"
+                  + _take(f"News gave a clear, non-random gain in {nyes} of {len(st_)} cases.")
+                  + _why("Each decision is a yes/no question checked against what the price did next. Models learn "
+                         "from the past only and are tested on the following months, moving forward in time. "
+                         "Balanced accuracy averages the hit rate on both answers, so always giving the same answer "
+                         "scores 0.5. 'Clear gain': better than the best no-news method, with a corrected "
+                         "probability of luck below 5%.")))
+
+    # 9 ask (precomputed replays)
+    decs = {x.key: x for x in load_all()}
+    ask = {"items": {}, "prices": {}}
+    for (dk, inst), item in eng["decisions"].items():
+        dec = decs.get(dk)
+        if dec is None:
+            continue
+        r = replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, item["best_model"])
+        if "error" in r:
+            mid = px[inst].dropna().index
+            r = replay.run(dec, inst, mid[int(len(mid) * .5)], d, pns[dec.freq], returns(p, dec.freq), p,
+                           item["best_model"])
+            if "error" in r:
+                continue
+        rows = r["rows"]
+        nh = 3 if dec.freq == "W" else 2
+        ask["items"][f"{dk}|{inst}"] = {
+            "question": dec.question, "inst": inst, "freq": dec.freq, "horizon": dec.horizon,
+            "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
+            "hit": r["hit"], "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
+            "verdict": replay.verdict(r),
+            "rows": [{"t": f"{x.period:%Y-%m-%d}", "rec": x.recommendation, "conf": round(float(x.confidence), 3),
+                      "out": round(float(x.outcome), 2), "ok": bool(x.correct), "n": int(x.n_articles),
+                      "h": [[ti, di, pu] for ti, di, pu in x.headlines[:nh]]} for x in rows.itertuples()]}
+    for inst in insts:
+        s = px[inst].dropna()
+        ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
+    qopts = "".join(f"<option value='{k}'>{html.escape(v['question'])} — {v['inst']}</option>"
+                    for k, v in ask["items"].items())
+    steps.append(("Ask", "Would it have advised you well?",
+                  "<p class='small'>The system learned from the data up to the cutoff only. Pick a question and step "
+                  "through the dates that followed: its answer, then what really happened.</p>"
+                  f"<select id='q' onchange='askInit()'>{qopts}</select>"
+                  "<div class='stepper'><button onclick='askMove(-1)'>◀</button><input id='slider' type='range' min='0' "
+                  "max='0' value='0' oninput='askShow()'><button onclick='askMove(1)'>▶</button></div>"
+                  "<div id='ask'></div><div class='chart' id='askpath'></div><div id='askres'></div>"
+                  "<h4>Its record over all later dates</h4><div id='score'></div><div class='chart' id='askall'></div>"
+                  "<div id='verdict'></div>"
+                  + _why("The model learns once from the data before the cutoff (the last periods are left out because "
+                         "their outcome was not known yet). It is then frozen and asked at every later date, seeing "
+                         "only news and prices up to that date. 'Prices only' uses recent price moves alone; "
+                         "'usual answer' always gives the most common answer while learning.")))
+
+    OUT.mkdir(exist_ok=True)
+    label = config.DATASETS[config.dataset()]
+    page = _TEMPLATE.replace("__STEPS__", json.dumps([[a, b] for a, b, _ in steps])).replace(
+        "__BODY__", "".join(f"<section class='step' id='s{k}'><div class='stepno'>Step {k + 1} of {len(steps)}</div>"
+                            f"<h2>{q}</h2>{body}</section>" for k, (_, q, body) in enumerate(steps))).replace(
+        "__FIGS__", json.dumps(figs)).replace("__ASK__", json.dumps(ask)).replace("__DATA__", html.escape(label))
+    (OUT / "index.html").write_text(page, encoding="utf-8")
+    return OUT / "index.html"
+
+
+_TEMPLATE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain news → market decisions</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+body{font-family:Georgia,'Times New Roman',serif;color:#222;margin:0;background:#fff;overflow-x:hidden}
+.chart{width:100%;max-width:100%}
+main{max-width:880px;margin:0 auto;padding:1.4rem 1rem 3rem}
+.title{font-size:1.25rem}.sub{color:#8a8a8a;font-size:.85rem;margin-bottom:.8rem}
+nav{display:flex;flex-wrap:wrap;gap:0;border:1px solid #d9d9d9;border-radius:6px;overflow:hidden}
+nav button{flex:1 1 auto;border:0;border-right:1px solid #e6e6e6;background:#fff;padding:.45rem .6rem;font:inherit;font-size:.9rem;cursor:pointer}
+nav button.on{background:#eaf0f7;color:#1f4e79}
+.bar{height:4px;background:#eee;margin:.6rem 0 1rem}.bar div{height:4px;background:#1f4e79;transition:width .2s}
+.stepno{color:#8a8a8a;font-size:.75rem;letter-spacing:.06em;text-transform:uppercase}
+h2{font-weight:400;font-size:1.55rem;margin:.1rem 0 .6rem}h4{font-weight:400;margin:1.2rem 0 .2rem}
+section.step{display:none}section.step.on{display:block}
+.flow{display:flex;gap:.5rem;flex-wrap:wrap;margin:.4rem 0 1rem}
+.fbox{flex:1 1 140px;border:1px solid #d9d9d9;border-radius:4px;padding:.55rem .8rem}.fbox.out{border-color:#1f4e79;background:#f4f7fb}
+.fnum{font-size:1.45rem}.flab{color:#6b6b6b;font-size:.82rem}
+.fverb{align-self:center;color:#1f4e79;font-size:.85rem}.fverb:before{content:"→ "}.fverb:after{content:" →"}
+.take{border-left:3px solid #1f4e79;padding:.25rem .8rem;margin:.4rem 0 1rem}
+details{border:1px solid #e3e3e3;border-radius:4px;padding:.45rem .8rem;margin:.6rem 0}summary{cursor:pointer}
+details div{color:#444;font-size:.92rem;margin-top:.4rem;line-height:1.5}
+.small{color:#555;font-size:.9rem}.ok{color:#2e6b30}.bad{color:#9e2a2b}
+table.ex{border-collapse:collapse;width:100%;font-size:.92rem;margin:.4rem 0}table.ex td{border-bottom:1px solid #eee;padding:.3rem .4rem;vertical-align:top}
+select,input[type=range]{font:inherit;width:100%;margin:.3rem 0;padding:.3rem}
+.tabs{margin:.2rem 0}.tab{font:inherit;border:1px solid #d9d9d9;background:#fff;padding:.25rem .7rem;border-radius:4px;margin-right:.3rem;cursor:pointer}.tab.on{border-color:#1f4e79;color:#1f4e79}
+.stepper{display:flex;gap:.4rem;align-items:center}.stepper button{font:inherit;border:1px solid #d9d9d9;background:#fff;border-radius:4px;padding:.3rem .8rem;cursor:pointer}
+.card{border:1px solid #d9d9d9;border-radius:4px;padding:.6rem .8rem;margin:.5rem 0}.card .h{font-size:.72rem;color:#8a8a8a;text-transform:uppercase;letter-spacing:.05em}
+.big{font-size:1.2rem;margin:.2rem 0}.metrics{display:flex;gap:.5rem;flex-wrap:wrap}.metrics div{flex:1 1 120px;border:1px solid #e3e3e3;border-radius:4px;padding:.4rem .7rem}
+.metrics b{display:block;font-size:1.3rem;font-weight:400}
+.navb{display:flex;justify-content:space-between;margin-top:1.4rem}.navb button{font:inherit;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:4px;padding:.5rem 1rem;cursor:pointer}
+.navb button.primary{background:#1f4e79;color:#fff}
+footer{color:#8a8a8a;font-size:.8rem;margin-top:2rem}
+@media(max-width:640px){h2{font-size:1.25rem}.fverb{flex-basis:100%;text-align:center}.fverb:before{content:"↓ "}.fverb:after{content:""}nav button{font-size:.8rem;padding:.4rem .4rem}}
+</style></head><body><main>
+<div class="title">Grain news → market decisions</div>
+<div class="sub">Romania's grain trade · does the news help decide? · data: __DATA__</div>
+<nav id="nav"></nav><div class="bar"><div id="bar"></div></div>
+__BODY__
+<div class="navb"><button id="back" onclick="go(cur-1)">←</button><button id="next" class="primary" onclick="go(cur+1)">Next →</button></div>
+<footer>Research prototype · ASE Bucharest · results are out-of-sample estimates, not trading advice.</footer>
+</main>
+<script>
+const STEPS=__STEPS__, FIGS=__FIGS__, ASK=__ASK__; let cur=0; const drawn={};
+const CFG={displayModeBar:false,responsive:true};
+function draw(id){if(drawn[id]||!FIGS[id])return;const el=document.getElementById(id);if(!el||el.offsetParent===null)return;
+ Plotly.newPlot(el,FIGS[id].data,FIGS[id].layout,CFG);drawn[id]=1}
+function drawVisible(){document.querySelectorAll('section.on .chart').forEach(e=>draw(e.id))}
+function go(k){if(k<0||k>=STEPS.length)return;cur=k;
+ document.querySelectorAll('section.step').forEach((s,i)=>s.classList.toggle('on',i===k));
+ document.querySelectorAll('#nav button').forEach((b,i)=>b.classList.toggle('on',i===k));
+ document.getElementById('bar').style.width=((k+1)/STEPS.length*100)+'%';
+ document.getElementById('back').style.visibility=k?'visible':'hidden';
+ const nx=document.getElementById('next');nx.style.visibility=k<STEPS.length-1?'visible':'hidden';
+ if(k<STEPS.length-1)nx.textContent='Next: '+STEPS[k+1][0]+' →';
+ location.hash='s'+(k+1);window.scrollTo(0,0);setTimeout(()=>{drawVisible();if(k===STEPS.length-1)askInit()},30)}
+function showInst(kind,inst,btn){document.querySelectorAll('.inst-'+kind).forEach(e=>e.style.display=e.dataset.inst===inst?'block':'none');
+ btn.parentNode.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b===btn));setTimeout(drawVisible,20)}
+function srcExplain(){const s=document.getElementById('srcsel');document.getElementById('srcexp').textContent=SRCEXP[s.value]}
+let A=null;
+function askInit(){A=ASK.items[document.getElementById('q').value];if(!A)return;const sl=document.getElementById('slider');
+ sl.max=A.rows.length-1;sl.value=0;askAll();askShow()}
+function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function fmt(t){return new Date(t).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}
+function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];const unit=A.freq==='W'?'weeks':'trading days';
+ const heads=x.h.length?x.h.map(h=>`<div><span style="color:${h[1]==='bullish'?'#1f4e79':h[1]==='bearish'?'#9e2a2b':'#8a8a8a'}">■</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period.</div>';
+ document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b></div><div class="small">confidence ${Math.round(x.conf*100)}% · ${x.n} new article(s)</div></div><div class="card"><div class="h">News behind it</div>${heads}</div>`;
+ const P=ASK.prices[A.inst],t0=new Date(x.t),t1=new Date(t0);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));
+ const lo=new Date(t0);lo.setDate(lo.getDate()-60);const hi=new Date(t1);hi.setDate(hi.getDate()+10);
+ const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});
+ Plotly.react('askpath',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1.3}}],{height:200,margin:{l:45,r:10,t:10,b:30},font:{family:'Georgia, serif',size:12},
+  shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1.toISOString().slice(0,10),y0:0,y1:1,fillcolor:'#f2f2f0',line:{width:0},layer:'below'}],showlegend:false},CFG);
+ const then=A.outcome==='return'?`The price ${x.out<0?'fell':'rose'} ${Math.abs(x.out).toFixed(1)}% over the next ${A.horizon} ${unit} (shaded).`:`Volatility over the next ${A.horizon} ${unit}: ${x.out.toFixed(0)}% (annualised).`;
+ document.getElementById('askres').innerHTML=`<div class="take">${then} The answer was <b class="${x.ok?'ok':'bad'}">${x.ok?'right':'wrong'}</b>.</div>`;
+ const el=document.getElementById('askall');if(el&&el.data)Plotly.relayout(el,{shapes:[{type:'line',xref:'x',yref:'paper',x0:x.t,x1:x.t,y0:0,y1:1,line:{color:'#1f4e79',width:1}}]})}
+function askAll(){const P=ASK.prices[A.inst];const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-200);
+ const xs=[],ys=[];P.t.forEach((d,k)=>{if(new Date(d)>=c0){xs.push(d);ys.push(P.y[k])}});
+ const map=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));const near=t=>{let d=new Date(t);for(let k=0;k<7;k++){const s=d.toISOString().slice(0,10);if(map[s]!==undefined)return map[s];d.setDate(d.getDate()-1)}return null};
+ document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>Prices only<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff.</p>`;
+ Plotly.newPlot('askall',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1},hoverinfo:'skip'},
+  {x:A.rows.map(r=>r.t),y:A.rows.map(r=>near(r.t)),mode:'markers',marker:{size:6,color:A.rows.map(r=>r.ok?'#2e6b30':'#9e2a2b')},text:A.rows.map(r=>r.rec),hovertemplate:'%{x}: %{text}<extra></extra>'}],
+  {height:240,margin:{l:45,r:10,t:10,b:30},showlegend:false,font:{family:'Georgia, serif',size:12},
+   shapes:[{type:'rect',xref:'x',yref:'paper',x0:xs[0],x1:A.cutoff,y0:0,y1:1,fillcolor:'#f2f2f0',line:{width:0},layer:'below'}]},CFG);
+ document.getElementById('verdict').innerHTML=`<div class="take">${esc(A.verdict)}</div>`}
+const nav=document.getElementById('nav');STEPS.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+' '+s[0];b.onclick=()=>go(i);nav.appendChild(b)});
+document.querySelectorAll('.tabs').forEach(t=>{const b=t.querySelector('.tab');if(b)b.click()});
+const h=parseInt((location.hash||'').replace('#s',''));go(isNaN(h)?0:h-1);
+const sel=document.getElementById('srcsel');if(sel)srcExplain();
+</script></body></html>"""
+
+
+if __name__ == "__main__":
+    print(build(sys.argv[1] if len(sys.argv) > 1 else None))

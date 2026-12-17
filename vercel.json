@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'static site: nothing to install'",
+  "buildCommand": "echo 'static site: built locally with python -m gi.site'",
+  "outputDirectory": "site",
+  "cleanUrls": true
+}

@@ -6,5 +6,5 @@ st.set_page_config(page_title="Grain News Market Intelligence", layout="centered
 nav = st.navigation([
     st.Page("ui/flow.py", title="Analysis", default=True),
     st.Page("ui/details.py", title="Details"),
-], position="top")
+], position="hidden")
 nav.run()
