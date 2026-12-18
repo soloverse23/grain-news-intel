@@ -79,6 +79,7 @@ def upsert(df: pd.DataFrame, table: str, key: str = "id") -> int:
     """Insert rows whose key is new; replace rows whose key exists. Returns rows written."""
     if df.empty:
         return 0
+    df = df.drop_duplicates(key, keep="last")   # one row per key, also within the batch
     with session():
         if not _has(table):
             write(df, table)

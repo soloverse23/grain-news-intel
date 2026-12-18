@@ -107,7 +107,7 @@ def _norm_for_hash(t: str) -> str:
 
 
 def deduplicate(threshold: float = 0.80, window_days: int = 7, progress=None) -> pd.DataFrame:
-    d = store.read("clean", ["id", "publication", "date", "title", "text", "n_chars"])
+    d = store.read("clean", ["id", "publication", "date", "title", "text", "n_chars"]).drop_duplicates("id")
     d = d.sort_values("date").reset_index(drop=True)
     d["hash"] = [hashlib.md5(_norm_for_hash(t).encode()).hexdigest() for t in d["text"]]
     parent = np.arange(len(d))
@@ -225,6 +225,7 @@ def _rel_user(t: str) -> str:
 def candidates() -> pd.DataFrame:
     """Canonical articles that pass the T0 lexicon prefilter."""
     d = store.query("SELECT c.id, c.text FROM clean c JOIN dedup d ON c.id = d.id WHERE d.is_canonical")
+    d = d.drop_duplicates("id").reset_index(drop=True)
     lx = [lexicon_relevance(t) for t in d["text"]]
     d["lex_score"] = [x["confidence"] for x in lx]
     d["lex"] = lx
