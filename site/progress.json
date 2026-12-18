@@ -1,7 +1,7 @@
 {
- "updated": "2026-12-18T13:41+02:00",
+ "updated": "2026-12-18T13:56+02:00",
  "status": "running",
- "overall": 18.5,
+ "overall": 20.2,
  "eta": null,
  "phases": [
   {
@@ -11,8 +11,8 @@
   },
   {
    "name": "Reading full text",
-   "pct": 86.0,
-   "detail": "8,026 of 9,328 links checked, 3,800 with text"
+   "pct": 100.0,
+   "detail": "9,328 of 9,328 links checked, 4,441 with text"
   },
   {
    "name": "Training the model",
