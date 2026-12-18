@@ -116,7 +116,11 @@ LEX_ROMANIA = ["romania", "romanian", "constanta", "constanța", "danube", "gala
                "galați", "braila", "brăila", "sulina", "bucharest", "agerpres",
                "romaniei", "romanesc", "romanesti", "romani", "bucuresti", "dunare", "dunarea"]
 LEX_REGION = ["black sea", "ukraine", "ukrainian", "odesa", "odessa", "izmail",
-              "reni", "bulgaria", "moldova", "grain corridor", "grain initiative"]
+              "reni", "bulgaria", "moldova", "grain corridor", "grain initiative",
+              # Romanian forms (text is folded: diacritics removed)
+              "marea neagra", "marii negre", "ucraina", "ucrainei", "ucrainean", "ucraineana", "ucrainene",
+              "ucraineni", "ismail", "republica moldova", "coridorul", "acordul privind cerealele",
+              "acordul cerealelor", "bastroe", "bystre", "bystroe"]
 # Agri-market words: on their own they do not make a headline about grain, but in a headline
 # whose article body is known to mention grain (GDELT query match) they mark it as on topic.
 LEX_AGRI_MARKET = ["export", "import", "price", "prices", "farm", "farmer", "farmers", "agricultur", "drought",
@@ -132,6 +136,13 @@ LEX_GRAIN = ["wheat", "corn", "maize", "barley", "rapeseed", "sunflower", "grain
              "cereal", "oilseed", "harvest", "crop", "sunoil", "sunflower oil",
              "grau", "graul", "porumb", "orz", "rapita", "floarea-soarelui", "floarea soarelui",
              "cereale", "grane", "recolta", "oleaginoase", "agricultor", "fermier"]
+# Generic farm words: count half and cannot on their own make a full-text article "relevant".
+LEX_GRAIN_WEAK = ["harvest", "crop", "recolta", "agricultor", "fermier"]
+LEX_GRAIN_STRONG = [w for w in LEX_GRAIN if w not in LEX_GRAIN_WEAK]
+# Pages whose fetched "text" is a cookie wall, bot check or consent notice, not the article.
+LEX_JUNK_PAGE = ["sistemul de protectie", "trafic anormal", "confidentialitatea dvs", "modulele cookie",
+                 "enable javascript", "are you a robot", "verify you are human", "access denied",
+                 "cookie settings", "please enable cookies"]
 
 COMMODITY_TERMS = {
     "wheat": ["wheat", "grau", "graul"], "corn": ["corn", "maize", "porumb"], "barley": ["barley", "orz"],
@@ -234,3 +245,53 @@ def _pattern(terms: tuple) -> "_re.Pattern":
 def count_terms(folded_text: str, terms) -> int:
     """Occurrences of any of `terms` in already-folded text (word-boundary aware)."""
     return len(_pattern(tuple(terms)).findall(folded_text)) if terms else 0
+
+
+# ---------------------------------------------------------------- direction lexicon v2
+# Supply logic for regional (Romanian / Black Sea) grain prices: less supply or more demand is
+# bullish, more supply flowing (corridor, resumed exports, imports flooding in) is bearish.
+# Phrases are matched on folded text (no diacritics). Evaluated on Claude-labelled relevant
+# articles: tuning 50 acc 0.76 (v1 0.52); fresh hold-outs of 30 acc 0.60 and 0.63 (v1 0.43, 0.47).
+DIRECTION_LEAD_WORDS = 60     # title + first words get extra weight
+DIRECTION_LEAD_WEIGHT = 2.0
+DIRECTION_THRESHOLD = 1.0
+DIRECTION_BULL = [
+    'blockade', 'blockaded', 'blocked ports', 'ports blocked', 'sea mines', 'mines', 'naval blockade',
+    'suspend the deal', 'suspended the deal', 'suspends the deal', 'suspension of the deal',
+    'pulled out of the deal', 'quit the deal', 'exit the deal', 'withdraw from the deal', 'deal collapsed',
+    'deal expires', 'deal in difficult', 'export ban', 'bans exports', 'banned exports',
+    'export restrictions', 'restrict exports', 'export quota', 'drought', 'heatwave', 'heat wave', 'frost',
+    'dry weather', 'crop losses', 'crop failure', 'lower yields', 'yields down', 'yields to drop',
+    'smaller crop', 'smaller harvest', 'cut its forecast', 'cut the forecast', 'lowered its forecast',
+    'downgrade', 'downgraded', 'shortage', 'shortages', 'tight supply', 'tight supplies', 'tight market',
+    'tighter', 'supply concerns', 'supply fears', 'prices soared', 'prices soar', 'soaring', 'surged',
+    'rallied', 'jumped', 'highest', 'record high', 'strong demand', 'demand rises', 'attack on the port',
+    'attacks on ports', 'struck the port', 'strike on the port', 'grain storage', 'grain terminal was hit',
+    'destroyed grain', 'stuck at ports', 'stuck in ports', 'unable to export', 'bans export',
+    'ban on exports', 'ban exports', 'ban on grain exports', 'exports fell', 'exports down',
+    'exports dropped', 'exports declined', 'exports fall', 'exports decline', 'rising prices',
+    'higher prices', 'price increase', 'price hike', 'supply risk', 'fear for', 'fears for',
+    'pressure on prices', 'upward pressure', 'blocada', 'blocadei', 'minele', 'suspendarea acordului',
+    'suspenda acordul', 'a suspendat acordul', 'iesirea din acord', 'interzice exportul',
+    'interzicerea exporturilor', 'restrictii la export', 'seceta', 'canicula', 'inghet', 'pierderi',
+    'productie mai mica', 'recolta mai mica', 'scumpire', 'scumpiri', 'cresc preturile', 'pretul creste',
+    'preturile au crescut', 'preturi record', 'cel mai ridicat nivel', 'lipsa', 'deficit', 'mai scump',
+    'mai scumpa', 'mai scumpe', 'scumpe', 'scaderea exporturilor', 'exporturile au scazut',
+    'exporturile scad', 'interzis exportul', 'atac asupra portului', 'atacuri asupra porturilor',
+    'situatie dificila',
+]
+DIRECTION_BEAR = [
+    'increase exports', 'increase grain exports', 'boost exports', 'resume exports', 'resumed exports',
+    'exports resumed', 'exports increased', 'exports rose', 'exports rise', 'exports surged',
+    'first shipment', 'ships leave', 'ship left', 'left the port', 'grain corridor', 'corridor',
+    'solidarity lanes', 'unblock', 'reopen', 'reopened', 'deal signed', 'signed the deal', 'deal extended',
+    'extend the deal', 'extension of the deal', 'record harvest', 'record crop', 'bumper', 'ample supply',
+    'ample supplies', 'oversupply', 'glut', 'influx', 'flood of', 'flooding', 'cheap grain', 'cheap imports',
+    'prices fell', 'prices fall', 'prices drop', 'prices dropped', 'prices declined', 'lower prices',
+    'prices lower', 'trend lower', 'slump', 'weak demand', 'raised its forecast', 'raise forecast',
+    'upgraded', 'fell for', 'lowest', 'aflux', 'afluxul', 'inunda', 'inundat', 'supraoferta', 'preturi mici',
+    'preturile mici', 'ieftin', 'ieftine', 'scad preturile', 'pretul scade', 'preturile au scazut',
+    'au scazut', 'scaderea preturilor', 'recolta record', 'productie record', 'productie mare', 'excedent',
+    'reluarea exporturilor', 'cresterea exporturilor', 'coridorul', 'coridor', 'prelungirea acordului',
+    'acordul a fost prelungit', 'importurile au crescut', 'importuri masive', 'au crescut de',
+]

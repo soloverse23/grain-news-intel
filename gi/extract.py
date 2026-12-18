@@ -16,6 +16,8 @@ import pandas as pd
 
 from . import llm, store
 from .config import fold, count_terms, STRONG_CUES, WEAK_CUES
+from .config import (DIRECTION_BULL, DIRECTION_BEAR, DIRECTION_LEAD_WORDS, DIRECTION_LEAD_WEIGHT,
+                     DIRECTION_THRESHOLD)
 from .config import (CHUNK, BEARISH_TERMS, BULLISH_TERMS, CATEGORIES, CATEGORY_TERMS, COMMODITIES,
                      COMMODITY_TERMS, EVENT_TYPES, EXTRACTION_EFFORT, EXTRACTION_MODEL, ORIGINS)
 
@@ -128,7 +130,20 @@ def _find(text: str, names: list[str]) -> list[str]:
     return sorted({n for n in names if re.search(r"\b" + re.escape(n) + r"\b", text)})
 
 
-def lexicon_extract(text: str) -> dict:
+def lexicon_direction(text: str, title: str = "") -> tuple[str, float, int, int]:
+    """Direction lexicon v2: supply-logic phrases, title + lead weighted, long texts damped.
+    net = (bull - bear in full text) * min(1, 500/words) + w * (bull - bear in title + lead)."""
+    low = fold(text); words = low.split()
+    lead = fold(title) + " " + " ".join(words[:DIRECTION_LEAD_WORDS])
+    bull, bear = count_terms(low, DIRECTION_BULL), count_terms(low, DIRECTION_BEAR)
+    k = min(1.0, 500 / max(len(words), 1))
+    net = (bull - bear) * k + DIRECTION_LEAD_WEIGHT * (count_terms(lead, DIRECTION_BULL)
+                                                      - count_terms(lead, DIRECTION_BEAR))
+    d = "bullish" if net >= DIRECTION_THRESHOLD else ("bearish" if net <= -DIRECTION_THRESHOLD else "neutral")
+    return d, float(net), bull, bear
+
+
+def lexicon_extract(text: str, title: str = "") -> dict:
     low = fold(text)
     comm_hits = {c: count_terms(low, ts) for c, ts in COMMODITY_TERMS.items()}
     commodities = [c for c, n in comm_hits.items() if n]
@@ -143,9 +158,9 @@ def lexicon_extract(text: str) -> dict:
             s = max(0, m.start() - 80)
             events.append({"type": et, "description": text[s:m.end() + 80].replace("\n", " ").strip(),
                            "location": "", "commodity": main_comm, "event_date": ""})
-    bull, bear = count_terms(low, BULLISH_TERMS), count_terms(low, BEARISH_TERMS)
-    net = bull - bear
-    direction = "bullish" if net > 0 else ("bearish" if net < 0 else "neutral")
+    direction, net, bull, bear = lexicon_direction(text, title)
+    if direction == "neutral":
+        net = 0
     # Strength comes from magnitude cues in the text, not from how many direction words it has.
     strong, weak = count_terms(low, STRONG_CUES), count_terms(low, WEAK_CUES)
     intensity = 0 if net == 0 else (1 if weak > strong else 3 if strong >= 2 else 2 if strong == 1 else 1)
@@ -163,8 +178,8 @@ def lexicon_extract(text: str) -> dict:
         "events": events[:6], "categories": cats, "primary_category": primary,
         "grain_origin": origin,
         "market_impact": {"commodity": main_comm, "direction": direction, "intensity": intensity,
-                          "rationale": f"bullish terms={bull}, bearish terms={bear}"},
-        "risk_flag": bool(bull > bear and any(e["type"] in ("logistics_disruption", "military_or_security_incident", "export_restriction", "weather_event") for e in events)),
+                          "rationale": f"direction v2: net={net:.2f}, bullish phrases={bull}, bearish phrases={bear}"},
+        "risk_flag": bool(direction == "bullish" and any(e["type"] in ("logistics_disruption", "military_or_security_incident", "export_restriction", "weather_event") for e in events)),
         "opportunity_flag": "opportunity" in cats,
     }
 
@@ -237,14 +252,15 @@ def run_extraction(relevant_ids: set, method: str = "auto", progress=None) -> pd
     parts = [cur] if not cur.empty else []
     for s in range(0, len(todo), CHUNK):
         ids = todo[s:s + CHUNK]
-        d = store.query("SELECT id, text FROM clean WHERE id IN (SELECT unnest(?))", [ids])
+        d = store.query("SELECT c.id, c.text, coalesce(a.title, '') AS title FROM clean c "
+                        "LEFT JOIN articles a USING (id) WHERE c.id IN (SELECT unnest(?))", [ids])
         if use_llm:
             res = llm.run_many(SYSTEM, d["text"].map(_user).tolist(), SCHEMA, EXTRACTION_MODEL,
                                EXTRACTION_EFFORT, 6000, progress)
-            res = [r if "_error" not in r else {**lexicon_extract(t), "_error": r["_error"]}
-                   for r, t in zip(res, d["text"])]
+            res = [r if "_error" not in r else {**lexicon_extract(t, ti), "_error": r["_error"]}
+                   for r, t, ti in zip(res, d["text"], d["title"])]
         else:
-            res = [lexicon_extract(t) for t in d["text"]]
+            res = [lexicon_extract(t, ti) for t, ti in zip(d["text"], d["title"])]
         parts.append(flatten(d["id"].tolist(), res, m))
     out = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
     store.write(out, "extraction")

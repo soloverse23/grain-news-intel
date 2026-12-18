@@ -388,7 +388,15 @@ def _fetch_one(url: str) -> dict:
     out.update(title=d.get("title") or "", date=d.get("date") or "", text=text,
                language=detect_language(text))
     out["status"] = "ok" if len(text) >= MIN_CHARS else "short_or_paywall"
+    if out["status"] == "ok" and _is_junk(text):
+        out["status"] = "consent_or_bot_page"
     return out
+
+
+def _is_junk(text: str) -> bool:
+    """Cookie wall, consent notice or bot check returned instead of the article."""
+    from .config import LEX_JUNK_PAGE, count_terms, fold
+    return count_terms(" ".join(fold(text).split()[:400]), LEX_JUNK_PAGE) > 0
 
 
 def fetch(max_urls: int | None = None, workers: int = 24, batch: int = 2000, progress=None,
@@ -459,6 +467,7 @@ def promote(languages: tuple[str, ...] = ("english", "romanian")) -> int:
     if t.empty:
         return 0
     t = t[t["language"].isin(languages)]
+    t = t[~t["text"].map(_is_junk)]      # pages fetched before the junk check existed
     recs = [{"title": (r["gdelt_title"] or r["title"] or "").strip(), "body": r["text"],
              "publication": publisher(r["domain"]), "date": _date(r), "url": r["url"],
              "language": r["language"], "doc_id": r["id"], "source_type": "web news"}

@@ -32,11 +32,11 @@ def process_batch(raw: pd.DataFrame, method: str = "auto") -> pd.DataFrame:
             refine.RELEVANCE_EFFORT, 800), d["text"].tolist())
         rel = [r if "_error" not in r else refine.lexicon_relevance(t) for r, t in zip(rel, d["text"])]
         ex = llm.map_parallel(extract.llm_extract, d["text"].tolist())
-        ex = [e if "_error" not in e else extract.lexicon_extract(t) for e, t in zip(ex, d["text"])]
+        ex = [e if "_error" not in e else extract.lexicon_extract(t, ti) for e, t, ti in zip(ex, d["text"], d["title"])]
         m = "llm"
     else:
         rel = [refine.lexicon_relevance(t) for t in d["text"]]
-        ex = [extract.lexicon_extract(t) for t in d["text"]]
+        ex = [extract.lexicon_extract(t, ti) for t, ti in zip(d["text"], d["title"])]
         m = "lexicon"
     flat = extract.flatten(d["id"].tolist(), ex, m)
     flat["relevance"] = [r["label"] for r in rel]
