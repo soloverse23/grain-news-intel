@@ -459,10 +459,16 @@ def promote(languages: tuple[str, ...] = ("english", "romanian")) -> int:
     if t.empty:
         return 0
     t = t[t["language"].isin(languages)]
-    recs = [{"title": (r["title"] or r["gdelt_title"] or "").strip(), "body": r["text"],
-             "publication": r["domain"], "date": _date(r), "url": r["url"], "language": r["language"],
-             "doc_id": r["id"], "source_type": "web news"} for r in t.to_dict("records")]
+    recs = [{"title": (r["gdelt_title"] or r["title"] or "").strip(), "body": r["text"],
+             "publication": publisher(r["domain"]), "date": _date(r), "url": r["url"],
+             "language": r["language"], "doc_id": r["id"], "source_type": "web news"}
+            for r in t.to_dict("records")]
     df = _finish(recs, "crawl", "GDELT backfill")
+    # the full text replaces the headline-only row of the same link (same doc_id = frontier id)
+    if store.exists("articles"):
+        with store.session():
+            store.con().execute("DELETE FROM articles WHERE channel = 'gdelt_meta' AND doc_id IN "
+                                "(SELECT unnest(?))", [df["doc_id"].tolist()])
     return store.upsert(df, "articles")
 
 
@@ -476,12 +482,15 @@ def publisher(domain: str) -> str:
 
 def promote_metadata(languages: tuple[str, ...] = ("English", "Romanian")) -> int:
     """Link-level corpus: every discovered item becomes an article whose text is its headline.
-    Used while full-page fetching is not approved; full text, once fetched, replaces it
-    (same id scheme via title|date|publication). Idempotent."""
+    Links whose full text was promoted keep the full-text row (matched by doc_id, the frontier
+    id); promote() likewise deletes the headline row it replaces. Idempotent."""
     f = store.query("SELECT id, url, domain, title, seendate, language, sourcecountry, query FROM frontier")
     if f.empty:
         return 0
     f = f[f["language"].isin(languages) & f["title"].fillna("").str.len().gt(15)]
+    if store.exists("articles"):  # links already in the corpus with full text keep it
+        full = store.query("SELECT doc_id FROM articles WHERE channel = 'crawl'")
+        f = f[~f["id"].isin(set(full["doc_id"]))]
     pubs = f["domain"].map(publisher)
     synd = f["title"].fillna("").str.contains(_SYND) & ~pubs.eq("Reuters")
     recs = [{"title": t, "body": t, "publication": p, "date": str(s)[:8], "url": u,
