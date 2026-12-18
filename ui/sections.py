@@ -274,14 +274,16 @@ def decisions():
     eng = engine.load_engine()
     if not eng or not eng.get("decisions"):
         return
-    st_ = engine.summary_table(eng)
+    from gi.site import _with_compact
+    st_ = _with_compact(engine.summary_table(eng), eng)
 
     def verdict(r):
-        if pd.isna(r["q_model"]):
+        # primary test: compact model vs the same model without news, paired log-loss, BH-corrected
+        if pd.isna(r["q_logloss"]):
             return "unclear"
-        if r["q_model"] < 0.05 and r["diff_model"] > 0:
+        if r["q_logloss"] < 0.05 and r["logloss_gain"] > 0:
             return "yes"
-        return "unclear" if r["diff_model"] > 0 else "no"
+        return "unclear" if r["logloss_gain"] > 0 else "no"
 
     st_["news helps?"] = st_.apply(verdict, axis=1)
     fig = go.Figure()
@@ -293,7 +295,8 @@ def decisions():
     fig.update_yaxes(autorange="reversed")
     chart(style(fig, "", 80 + 30 * len(st_), xtitle="balanced accuracy (black tick = chance: 1 / number of options)"))
     n_yes = (st_["news helps?"] == "yes").sum()
-    takeaway(f"News adds predictive value beyond chance in {n_yes} of {len(st_)} decision × commodity cases.")
+    takeaway(f"News clearly improves the forecasts (lower log-loss than the same model without news, q < 0.05) "
+             f"in {n_yes} of {len(st_)} decision × commodity cases.")
 
     st.markdown("<div class='stepq' style='font-size:1rem'>When it is confident, how often is it right?</div>",
                 unsafe_allow_html=True)
@@ -316,16 +319,18 @@ def decisions():
                  f"({float(w.sum() / short['n'].sum()):.0%} of periods).")
 
     st.markdown("<div class='stepq' style='font-size:1rem'>What does the answer rest on?</div>", unsafe_allow_html=True)
-    g = pd.DataFrame({"input": ["Prices & season only", "News only", "All together"],
-                      "bal_acc": [st_["price_season_bal_acc"].mean(), st_["news_only_bal_acc"].mean(), st_["bal_acc"].mean()]})
+    g = pd.DataFrame({"input": ["Prices & season only", "News only", "News + prices & season"],
+                      "bal_acc": [st_["price_core_bal_acc"].mean(), st_["news_only_bal_acc"].mean(),
+                                  st_["compact_bal_acc"].mean()]})
     fig = go.Figure(go.Bar(x=g["bal_acc"], y=g["input"], orientation="h", marker_color=[LIGHT, BLUE, INK],
                            text=[f"{v:.3f}" for v in g["bal_acc"]], textposition="outside"))
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0.3, max(0.75, g["bal_acc"].max() + .05)])
-    chart(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
+    chart(style(fig, "", 190, xtitle="average balanced accuracy, all decisions (same compact model)"))
     with st.expander("Table"):
-        table(st_, ["decision", "instrument", "news helps?", "bal_acc", "news_only_bal_acc", "price_season_bal_acc",
-                    "no_news_bal_acc", "confident_accuracy", "confident_share", "q_model"])
+        table(st_, ["decision", "instrument", "news helps?", "logloss_gain", "q_logloss", "compact_bal_acc",
+                    "price_core_bal_acc", "news_only_bal_acc", "bal_acc", "no_news_bal_acc", "price_season_bal_acc",
+                    "confident_accuracy", "confident_share", "q_model"])
     how("Every question has two or three options (e.g. sell, wait, buy); each option is right when the price "
         "then moves in its band (e.g. falls more than 1% in a week). One model chooses among all options. Models are trained only on the past and tested on the following months, "
         "repeatedly (walk-forward). Balanced accuracy averages the hit rate on 'yes' and on 'no' periods, "

@@ -121,7 +121,7 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     rows["price_answer"] = p0.argmax(1)
     rows["price_only_correct"] = p0.argmax(1) == y_te
     rows["majority_correct"] = y_te == major
-    rows["msi"] = D["news_msi_w"].values[cut:]
+    rows["msi"] = X["news_msi_w"].reindex(t).values   # X: the compact D may not carry this column
     rows["reasons"] = reasons
     rows["groups"] = gshares
     rows["confident"] = margin(pr) >= CONF_MARGIN

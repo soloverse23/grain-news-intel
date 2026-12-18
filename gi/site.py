@@ -45,6 +45,18 @@ def _option_colors(dec) -> list[str]:
     return [RED, BLUE] if dec.K == 2 else [RED] + ["#8a8a8a"] * (dec.K - 2) + [BLUE]
 
 
+def _with_compact(st_: pd.DataFrame, eng: dict) -> pd.DataFrame:
+    """Adds the balanced accuracy of the compact logistic model (the twin of price_core)."""
+    st_ = st_.copy()
+    st_["compact_bal_acc"] = [
+        eng["decisions"][(k, i)]["metrics"].set_index("model")["balanced_accuracy"].get("Logistic regression", np.nan)
+        for k, i in zip(st_["key"], st_["instrument"])]
+    for c in ("logloss_gain", "q_logloss", "price_core_bal_acc"):
+        if c not in st_:
+            st_[c] = np.nan
+    return st_
+
+
 def _pct(v) -> str:
     return "–" if v is None or pd.isna(v) else f"{v:.0%}"
 
@@ -313,7 +325,21 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                              marker=dict(symbol="line-ns", size=16, line=dict(width=2, color=INK))))
     fig.update_yaxes(autorange="reversed")
     figs["learn"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="balanced accuracy (black tick = chance)"))
-    nyes = int(((st_["q_model"] < 0.05) & (st_["diff_model"] > 0)).sum())
+    st_ = _with_compact(st_, eng)
+    helps = (st_["q_logloss"] < 0.05) & (st_["logloss_gain"] > 0)
+    nyes = int(helps.sum())
+    # primary evidence: does adding news lower the compact model's log-loss vs its no-news twin?
+    gain = st_["logloss_gain"].astype(float)
+    fig = go.Figure(go.Bar(y=labs, x=gain, orientation="h", showlegend=False,
+                           marker_color=[BLUE if h else LIGHT for h in helps],
+                           text=[("" if pd.isna(q) else f"q = {q:.2f}") for q in st_["q_logloss"]],
+                           textposition="outside", cliponaxis=False))
+    fig.add_vline(x=0, line_color=INK, line_width=1)
+    fig.update_yaxes(autorange="reversed")
+    span = float(np.nanmax(np.abs(gain))) if gain.notna().any() else 0.05
+    fig.update_xaxes(range=[-span * 1.5, span * 1.5])
+    figs["evidence"] = _fig(style(fig, "", 80 + 28 * len(st_),
+                                  xtitle="news gain: lower log-loss with news than the same model without (blue: q < 0.05)"))
     fig = go.Figure(go.Bar(y=labs, x=st_["confident_accuracy"], orientation="h", marker_color=BLUE, showlegend=False,
                            text=[(f"{a:.0%} · {c:.0%} of dates" if pd.notna(a) else "no confident calls")
                                  for a, c in zip(st_["confident_accuracy"], st_["confident_share"])],
@@ -323,13 +349,13 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0, 1.1])
     figs["conf"] = _fig(style(fig, "", 80 + 28 * len(st_), xtitle="share of confident calls that were right"))
-    g = [("Prices & season only", st_["price_season_bal_acc"].mean(), LIGHT), ("News only", st_["news_only_bal_acc"].mean(), BLUE),
-         ("All together", st_["bal_acc"].mean(), INK)]
+    g = [("Prices & season only", st_["price_core_bal_acc"].mean(), LIGHT), ("News only", st_["news_only_bal_acc"].mean(), BLUE),
+         ("News + prices & season", st_["compact_bal_acc"].mean(), INK)]
     fig = go.Figure(go.Bar(x=[v for _, v, _ in g], y=[k for k, _, _ in g], orientation="h", marker_color=[c for *_, c in g],
                            text=[f"{v:.3f}" for _, v, _ in g], textposition="outside"))
     fig.update_yaxes(autorange="reversed")
     fig.update_xaxes(range=[0.3, max(0.75, max(v for _, v, _ in g) + .05)])
-    figs["groups"] = _fig(style(fig, "", 190, xtitle="average balanced accuracy, all decisions"))
+    figs["groups"] = _fig(style(fig, "", 190, xtitle="average balanced accuracy, all decisions (same compact model)"))
     shortn = {x.name for x in load_all() if x.outcome == "return" and
               ((x.freq == "D" and x.horizon <= 10) or (x.freq == "W" and x.horizon <= 2))}
     sh = st_[st_["decision"].isin(shortn)]
@@ -341,8 +367,10 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                   _flow(num(len(st_)), "decision questions", "learn past → test future", f"{nyes} / {len(st_)}",
                         "where news clearly helps")
                   + prelim
-                  + "<div class='chart' id='learn'></div>"
-                  + _take(f"News gave a clear, non-random gain in {nyes} of {len(st_)} cases.")
+                  + "<h4>Does news improve the forecasts?</h4><div class='chart' id='evidence'></div>"
+                  + _take(f"News gave a clear, non-random gain in {nyes} of {len(st_)} cases: the same model forecast "
+                          "the outcome better with the news than without it.")
+                  + "<h4>How often is the chosen option right?</h4><div class='chart' id='learn'></div>"
                   + "<h4>When it is confident, how often is it right?</h4><div class='chart' id='conf'></div>"
                   + (_take(conf_txt) if conf_txt else "")
                   + "<h4>What does the answer rest on?</h4><div class='chart' id='groups'></div>"
@@ -355,8 +383,14 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                          "Each decision is a yes/no question checked against what the price did next. Models learn "
                          "from the past only and are tested on the following months, moving forward in time. "
                          "Balanced accuracy averages the hit rate over the options, so always giving the same answer "
-                         "scores the chance level. 'Clear gain': better than the best no-news method, with a corrected "
-                         "probability of luck below 5%.")))
+                         "scores the chance level. 'Clear gain' (the main test): one compact model fixed in advance — "
+                         "the news signal and its recent history plus a few price and season controls — is compared "
+                         "with exactly the same model without the news, on the same test dates. The score is log-loss, "
+                         "which rewards giving high probability to what then happened; it is far steadier than the hit "
+                         "rate of the top option. Gain > 0: the forecasts are better with news. 'Clear': the "
+                         "probability of luck, corrected for testing many cases (Benjamini–Hochberg), is below 5%. "
+                         "The test was checked on synthetic data with a planted news effect (found) and with news "
+                         "shifted by half a year (not found).")))
 
     # 9 ask (precomputed replays)
     decs = {x.key: x for x in load_all()}

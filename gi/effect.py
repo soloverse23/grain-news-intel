@@ -230,6 +230,9 @@ def report(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str], repla
         out["skill_gain"] = float((s["bal_acc"] - s["no_news_bal_acc"]).mean())
         out["skill_over_chance_news"] = float((s["bal_acc"] - s["chance"]).mean())
         out["skill_over_chance_no_news"] = float((s["no_news_bal_acc"] - s["chance"]).mean())
-        out["clear_gain"] = int(((s["q_model"] < 0.05) & (s["diff_model"] > 0)).sum())
+        if "q_logloss" in s:   # primary test: compact model vs its no-news twin, log-loss, BH-corrected
+            out["clear_gain"] = int(((s["q_logloss"] < 0.05) & (s["logloss_gain"] > 0)).sum())
+        else:
+            out["clear_gain"] = int(((s["q_model"] < 0.05) & (s["diff_model"] > 0)).sum())
         out["cases"] = len(s)
     return out
