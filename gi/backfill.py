@@ -25,6 +25,7 @@ CLI (runs in the background, resumable):
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sys
 import threading
@@ -45,6 +46,7 @@ from .ingest import _finish
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_DELAY = 5.5          # GDELT allows one request per 5 s
+GDELT_DEADLINE = 120       # hard cap (s) on one GDELT response, see _gdelt
 SLICE_TARGET = 200         # expected articles per discovery slice (API cap 250)
 DOMAIN_DELAY = 2.0         # seconds between two requests to the same domain
 MAX_BYTES = 3_000_000
@@ -93,15 +95,24 @@ def _gdelt(params: dict) -> dict | None:
             time.sleep(wait)
         _last_call[0] = time.time()
         try:
-            r = _session.get(GDELT, params={**params, "format": "json"}, timeout=60)
+            # The requests timeout is per socket read; a server that trickles bytes can hold a
+            # call open for hours. Read the body under a hard overall deadline instead.
+            r = _session.get(GDELT, params={**params, "format": "json"}, timeout=(15, 60), stream=True)
+            body, t0 = bytearray(), time.time()
+            for chunk in r.iter_content(65536):
+                body += chunk
+                if time.time() - t0 > GDELT_DEADLINE:
+                    r.close()
+                    raise requests.Timeout("GDELT response exceeded the overall deadline")
+            text = body.decode(r.encoding or "utf-8", errors="replace")
         except requests.RequestException:
             time.sleep(10 * (attempt + 1))
             continue
-        if r.status_code == 429 or "limit requests" in r.text[:200]:
+        if r.status_code == 429 or "limit requests" in text[:200]:
             time.sleep(15 * (attempt + 1))
             continue
         try:
-            return r.json()
+            return json.loads(text)
         except ValueError:
             return {}  # GDELT answers malformed or empty queries with plain text
     return None
