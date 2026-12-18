@@ -522,6 +522,7 @@ def promote_metadata(languages: tuple[str, ...] = ("English", "Romanian")) -> in
     if f.empty:
         return 0
     f = f[f["language"].isin(languages) & f["title"].fillna("").str.len().gt(15)]
+    f = f[~f["query"].fillna("").str.contains(":")]   # site crawlers (wp:/sitemap:) enter with full text only
     if store.exists("articles"):  # links already in the corpus with full text keep it
         full = store.query("SELECT doc_id FROM articles WHERE channel = 'crawl'")
         f = f[~f["id"].isin(set(full["doc_id"]))]

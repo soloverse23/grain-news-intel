@@ -1,6 +1,8 @@
 """Orchestration: corpus pipeline (stages 2-6) and knowledge-engine training (E1-E4, models)."""
 from __future__ import annotations
 
+import os
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -110,7 +112,14 @@ def coverage_mask(index: pd.DatetimeIndex, freq: str) -> pd.Series | None:
     every discovery slice has an expected article count (from the news index's volume timeline);
     it is spread evenly over the days the slice spans. A period is complete when the slices
     already done hold at least COVERAGE_MIN of its expected volume. Days that no slice covers have
-    not been planned and count as not collected. None when the corpus was not crawled."""
+    not been planned and count as not collected. None when the corpus was not crawled.
+    GI_COVERAGE=panel: the corpus was restricted to the fixed site panel (sources.restrict_to_panel),
+    which the site crawlers cover uniformly over the whole window, so every period counts."""
+    if os.environ.get("GI_COVERAGE", "gdelt") == "panel":
+        from . import sources
+        if not sources.panel_ready():
+            raise RuntimeError("GI_COVERAGE=panel but site discovery has not finished for every panel site")
+        return None
     if not store.count("crawl_slices"):
         return None
     sl = store.read("crawl_slices", ["start", "end", "expected", "done"])
