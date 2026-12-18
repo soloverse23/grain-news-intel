@@ -1,20 +1,20 @@
 {
- "updated": "2026-12-18T20:02+02:00",
+ "updated": "2026-12-18T20:07+02:00",
  "status": "running",
- "overall": 70.1,
- "eta": "2026-12-18T23:40+02:00",
+ "overall": 71.3,
+ "eta": "2026-12-18T23:46+02:00",
  "eta_note": null,
  "note": "News is collected by our own crawlers from 40 news and farming sites.",
  "phases": [
   {
    "name": "Finding news: our own crawlers (40 sites)",
-   "pct": 95.0,
-   "detail": "38 of 40 sites done, 29,262 new links"
+   "pct": 96.4,
+   "detail": "38 of 40 sites done, 29,262 new links; still running: independent.co.uk 56% (1000/1787 sitemaps), emerging-europe.com 0% (0/7 search terms)"
   },
   {
    "name": "Reading full text",
-   "pct": 81.9,
-   "detail": "31,589 of 38,590 links checked, 24,218 with text"
+   "pct": 83.4,
+   "detail": "32,195 of 38,590 links checked, 24,737 with text"
   },
   {
    "name": "Training the model",

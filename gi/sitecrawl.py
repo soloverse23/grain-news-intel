@@ -251,7 +251,7 @@ def sitemap_links(site: _Site) -> list[dict]:
             if is_grain(txt) and (not needs_region(site.host) or is_region(txt)):
                 links.append({"url": e["loc"], "title": e["title"], "date": d})
         if children % 50 == 0:
-            _log(f"{site.host}: {children} sitemaps read, {len(links)} grain links")
+            _log(f"{site.host}: {children} sitemaps read, {len(links)} grain links (queue {len(queue)})")
     return links
 
 
