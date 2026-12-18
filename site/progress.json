@@ -1,10 +1,10 @@
 {
- "updated": "2026-12-18T19:17+02:00",
+ "updated": "2026-12-18T19:19+02:00",
  "status": "running",
- "overall": 54.0,
- "eta": "2026-12-19T01:59+02:00",
+ "overall": 61.1,
+ "eta": "2026-12-19T01:37+02:00",
  "eta_note": null,
- "note": "The GDELT news index is limiting requests, so we added our own crawlers for 28 news and farming sites. The model no longer waits for GDELT.",
+ "note": "News is collected by our own crawlers from 28 news and farming sites.",
  "phases": [
   {
    "name": "Finding news: our own crawlers (28 sites)",
@@ -12,14 +12,9 @@
    "detail": "28 of 28 sites done, 28,283 new links"
   },
   {
-   "name": "Finding news: GDELT index",
-   "pct": 11.6,
-   "detail": "69 of ~593 time slices (paused: GDELT is limiting requests)"
-  },
-  {
    "name": "Reading full text",
-   "pct": 55.6,
-   "detail": "20,908 of 37,611 links checked, 14,665 with text"
+   "pct": 57.9,
+   "detail": "21,789 of 37,611 links checked, 15,417 with text"
   },
   {
    "name": "Training the model",
