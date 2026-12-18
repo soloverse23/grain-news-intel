@@ -21,6 +21,8 @@ _REASONS = [("news_msi_w", "News from reliable sources"), ("news_story_confirmed
             ("news_msi_all", "News on all grains"), ("news_risk", "Risk news"), ("news_coverage", "Media attention"),
             ("news_gdelt_vol", "Media attention"), ("news_gdelt_tone", "Global media tone"),
             ("news_msi", "News on this commodity"),
+            ("px_ctx_ret_l0", "World-market last move"), ("px_ctx_mom", "World-market trend"),
+            ("px_ctx_spread", "Gap to the world market"),
             ("px_ret_l0", "Last price move"), ("px_mom", "Price trend"), ("px_vol", "Price volatility"),
             ("px_dev_year", "Price vs one-year average"), ("season_", "Time of year")]
 GROUP_NAMES = {"news": "News", "px": "Prices", "season": "Time of year"}

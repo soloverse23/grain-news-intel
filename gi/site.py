@@ -39,10 +39,15 @@ def _flow(a, al, verb, b, bl) -> str:
             f"<div class='flab'>{bl}</div></div></div>")
 
 
+# advice colours: a diverging pair (act against a fall / act on a rise) with a grey "do nothing"
+# midpoint; the pair is validated for colour-blind separation and contrast on white
+ADV_DOWN, ADV_HOLD, ADV_UP = "#d6453d", "#a3a3a3", "#2f74c9"
+
+
 def _option_colors(dec) -> list[str]:
     if dec.outcome != "return":
-        return ["#8a8a8a"] * (dec.K - 1) + [RED]
-    return [RED, BLUE] if dec.K == 2 else [RED] + ["#8a8a8a"] * (dec.K - 2) + [BLUE]
+        return [ADV_HOLD] * (dec.K - 1) + [ADV_DOWN]
+    return [ADV_DOWN, ADV_UP] if dec.K == 2 else [ADV_DOWN] + [ADV_HOLD] * (dec.K - 2) + [ADV_UP]
 
 
 def _with_compact(st_: pd.DataFrame, eng: dict) -> pd.DataFrame:
@@ -432,17 +437,35 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
     for inst in insts:
         s = px[inst].dropna()
         ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
-    qopts = "".join(f"<option value='{k}'>{html.escape(v['question'])} — {html.escape(name(v['inst']))}</option>"
-                    for k, v in ask["items"].items())
+    qs, qinst = {}, {}
+    for k, v in ask["items"].items():
+        dk, inst = k.split("|", 1)
+        qs.setdefault(dk, v["question"])
+        qinst.setdefault(dk, []).append([inst, v["iname"]])
+    ask["questions"] = [[dk, q, qinst[dk]] for dk, q in qs.items()]
+    qopts = "".join(f"<option value='{dk}'>{html.escape(q)}</option>" for dk, q in qs.items())
     steps.append(("Ask", "Would it have advised you well?",
-                  prelim + "<p class='small'>The system learned from the data up to the cutoff only. Pick a question and step "
-                  "through the dates that followed: its answer, then what really happened.</p>"
-                  f"<select id='q' onchange='askInit()'>{qopts}</select>"
-                  "<div class='stepper'><button onclick='askMove(-1)'>◀</button><input id='slider' type='range' min='0' "
-                  "max='0' value='0' oninput='askShow()'><button onclick='askMove(1)'>▶</button></div>"
-                  "<div id='choice'></div><div id='ask'></div><div class='chart' id='askwhy'></div><div id='askwhynote'></div>"
-                  "<div id='asknews'></div><div class='chart' id='askpath'></div><div id='askres'></div>"
-                  "<h4>Its record over all later dates</h4><div id='score'></div><div class='chart' id='askall'></div>"
+                  prelim + "<p class='small'>The system learned from the data up to the cutoff only, then was frozen. "
+                  "Pick a decision and a commodity: the chart shows what it would have told you to do at every later "
+                  "date, and whether that advice turned out right.</p>"
+                  "<div class='picker'><label>Decision<select id='qd' onchange='askPick()'>" + qopts + "</select></label>"
+                  "<label>Commodity<select id='qi' onchange='askInit()'></select></label></div>"
+                  "<div id='choice'></div>"
+                  "<h4>What it advised, date by date</h4><div id='tlhead'></div>"
+                  "<div class='chart' id='asktl'></div>"
+                  "<p class='small'>Top: the price, with each stretch shaded in the colour of the advice given then. "
+                  "Bottom: the advice itself (faded = not confident) and whether it was right (● right, ✕ wrong). "
+                  "Click any date to open it below.</p>"
+                  "<div id='trust'></div>"
+                  "<h4>One date up close</h4>"
+                  "<div class='stepper'><button onclick='askMove(-1)' aria-label='previous date'>◀</button><input id='slider' "
+                  "type='range' min='0' max='0' value='0' oninput='askShow()' aria-label='date'><button onclick='askMove(1)' "
+                  "aria-label='next date'>▶</button></div>"
+                  "<div id='ask'></div><div class='chart' id='askpath'></div>"
+                  "<div class='two'><div><div class='card'><div class='h'>Why this advice</div><div id='askwhyhead'></div>"
+                  "<div class='chart' id='askwhy'></div><div id='askwhynote'></div></div></div>"
+                  "<div id='asknews'></div></div>"
+                  "<h4>Its record after the cutoff</h4><div class='chart' id='askscore'></div><div id='score'></div>"
                   "<div id='verdict'></div>"
                   + _why("The model learns once from the data before the cutoff (the last periods are left out because "
                          "their outcome was not known yet). It is then frozen and asked at every later date, seeing "
@@ -574,6 +597,13 @@ select,input[type=range]{font:inherit;width:100%;margin:.3rem 0;padding:.3rem}
 .navb{display:flex;justify-content:space-between;margin-top:1.4rem}.navb button{font:inherit;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:4px;padding:.5rem 1rem;cursor:pointer}
 .navb button.primary{background:#1f4e79;color:#fff}
 footer{color:#8a8a8a;font-size:.8rem;margin-top:2rem}
+.picker{display:flex;gap:.6rem;flex-wrap:wrap;margin:.4rem 0}.picker label{flex:1 1 220px;font-size:.78rem;color:#6b6b6b;text-transform:uppercase;letter-spacing:.04em}.picker select{text-transform:none;letter-spacing:0;color:#222;font-size:1rem}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;align-items:start}.two .card{margin:.3rem 0}@media(max-width:760px){.two{grid-template-columns:1fr}}
+.chip{display:inline-block;width:.75em;height:.75em;border-radius:2px;margin-right:.3em;vertical-align:baseline}
+.badge{font-size:.72rem;border:1px solid #1f4e79;color:#1f4e79;border-radius:10px;padding:.05rem .5rem;vertical-align:middle;margin-left:.3rem}.badge.low{border-color:#bbb;color:#6b6b6b}
+.res{font-size:1.2rem}.bottom{border:1px solid #1f4e79;background:#f4f7fb;border-radius:4px;padding:.55rem .8rem;margin:.5rem 0}.bottom .h{font-size:.72rem;color:#1f4e79;text-transform:uppercase;letter-spacing:.05em}
+.minibar{display:inline-block;height:.6em;background:#1f4e79;border-radius:0 2px 2px 0;vertical-align:middle}table.trust tr.th td{color:#8a8a8a;font-size:.78rem}
+.nw{margin:.25rem 0}.dir{display:inline-block;min-width:6.2em;font-size:.78rem;color:#6b6b6b}
 @media(max-width:640px){h2{font-size:1.25rem}.fverb{flex-basis:100%;text-align:center}.fverb:before{content:"↓ "}.fverb:after{content:""}nav button{font-size:.8rem;padding:.4rem .4rem}}
 </style></head><body><main>
 <div class="title">Grain news → market decisions</div>
@@ -596,52 +626,119 @@ function go(k){if(k<0||k>=STEPS.length)return;cur=k;
  document.getElementById('back').style.visibility=k?'visible':'hidden';
  const nx=document.getElementById('next');nx.style.visibility=k<STEPS.length-1?'visible':'hidden';
  if(k<STEPS.length-1)nx.textContent='Next: '+STEPS[k+1][0]+' →';
- location.hash='s'+(k+1);window.scrollTo(0,0);setTimeout(()=>{drawVisible();if(document.querySelector('section.on #q'))askInit()},30)}
+ location.hash='s'+(k+1);window.scrollTo(0,0);setTimeout(()=>{drawVisible();if(document.querySelector('section.on #qd'))askInit()},30)}
 function showInst(kind,inst,btn){document.querySelectorAll('.inst-'+kind).forEach(e=>e.style.display=e.dataset.inst===inst?'block':'none');
  btn.parentNode.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b===btn));setTimeout(drawVisible,20)}
 function srcExplain(){const s=document.getElementById('srcsel');document.getElementById('srcexp').textContent=SRCEXP[s.value]}
 let A=null;
-function askInit(){if(!document.getElementById('q'))return;A=ASK.items[document.getElementById('q').value];if(!A)return;const sl=document.getElementById('slider');
+const INK='#222',MUTED='#6b6b6b',FONT={family:'Georgia, serif',size:12};
+const pct=v=>Math.round(v*100)+'%';
+function chip(k){return `<span class="chip" style="background:${A.cols[k]}"></span>`}
+function unitOf(){return A.freq==='W'?(A.horizon===1?'week':'weeks'):'trading days'}
+function hEnd(t){const t1=new Date(t);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));return t1.toISOString().slice(0,10)}
+function outText(x){return A.outcome==='return'?`the price ${x.out<0?'fell':'rose'} ${Math.abs(x.out).toFixed(1)}%`:`volatility was ${x.out.toFixed(0)}% a year`}
+function outShort(x){return A.outcome==='return'?(x.out<0?'−':'+')+Math.abs(x.out).toFixed(1)+'%':'vol. '+x.out.toFixed(0)+'%'}
+function near(t){const P=ASK.prices[A.inst];if(!P._m)P._m=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));let d=new Date(t);
+ for(let k=0;k<10;k++){const s=d.toISOString().slice(0,10);if(P._m[s]!==undefined)return P._m[s];d.setDate(d.getDate()-1)}return null}
+function action(){const v=A.verdict;return v.startsWith('Yes')?'Use this advice as one input for this decision: with news it beat prices alone, beyond chance.':
+ v.startsWith('No')?"Don't act on this advice: prices and the time of year alone did as well.":
+ 'Treat this advice as a hint only: it did a little better than prices alone, but not clearly beyond chance.'}
+function askPick(){const dk=document.getElementById('qd').value,Q=ASK.questions.find(q=>q[0]===dk),qi=document.getElementById('qi'),prev=qi.value;
+ qi.innerHTML=Q[2].map(([k,n])=>`<option value="${k}">${esc(n)}</option>`).join('');if(Q[2].some(q=>q[0]===prev))qi.value=prev;askInit()}
+function askInit(){const qd=document.getElementById('qd');if(!qd)return;const qi=document.getElementById('qi');if(!qi.options.length)return askPick();
+ A=ASK.items[qd.value+'|'+qi.value];if(!A)return;
  document.getElementById('choice').innerHTML='<div class="choice">'+A.opts.map((o,k)=>`<div style="border-top-color:${A.cols[k]}"><b>${esc(o)}</b><span>right if the ${esc(A.bands[k])}</span></div>`).join('')+'</div>';
- sl.max=A.rows.length-1;sl.value=0;askAll();askShow()}
+ const sl=document.getElementById('slider');sl.max=A.rows.length-1;sl.value=A.rows.length-1;
+ askTimeline();askTrust();askAll();askShow()}
 function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmt(t){return new Date(t).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}
 const GN={news:'News',px:'Prices',season:'Time of year'};
-function optBar(x){return '<div class="vs">'+A.opts.map((o,k)=>`<div title="${esc(o)} ${Math.round(x.p[k]*100)}%" style="width:${(x.p[k]*100).toFixed(1)}%;background:${A.cols[k]};opacity:${k===x.a?1:.45}">${esc(o)} ${Math.round(x.p[k]*100)}%</div>`).join('')+'</div>'}
-function askWhy(x){const g=x.g;
- const gt=Object.entries(g).filter(e=>e[1]>=.005).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} <b>${Math.round(v*100)}%</b>`).join(' · ');
- return `<div class="card"><div class="h">Why this answer</div><div><b>${esc(A.opts[x.a])}</b> (${Math.round(x.p[x.a]*100)}%) won over <b>${esc(A.opts[x.ru])}</b> (${Math.round(x.p[x.ru]*100)}%).</div>
- <div class="small">Weight by input: ${gt}</div></div>`}
-function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];const unit=A.freq==='W'?'weeks':'trading days';
- const heads=x.h.length?x.h.map(h=>`<div><span style="color:${h[1]==='bullish'?'#1f4e79':h[1]==='bearish'?'#9e2a2b':'#8a8a8a'}">■</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period.</div>';
- document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b>${x.cf?' · confident':''}</div>${optBar(x)}<div class="small">${x.n} new article(s) on ${esc(A.iname)}, plus earlier news and prices</div></div>`+askWhy(x);
- document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News behind it</div>${heads}</div>`;
- const R=[...x.r].reverse(),mx=Math.max(0.1,...R.map(v=>Math.abs(v[2])))*1.35;
- Plotly.react('askwhy',[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?A.cols[x.a]:A.cols[x.ru])},
-  text:R.map(v=>Math.round(v[3]*100)+'%'),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} of the weight<extra></extra>'}],
-  {height:70+30*R.length,margin:{l:190,r:30,t:28,b:10},font:{family:'Georgia, serif',size:12},showlegend:false,
-   xaxis:{range:[-mx,mx],showticklabels:false,zeroline:true,zerolinecolor:'#8a8a8a',showgrid:false},
-   annotations:[{x:-mx,y:1.12,yref:'paper',text:'← '+esc(A.opts[x.ru]),showarrow:false,xanchor:'left',font:{color:A.cols[x.ru]}},
-                {x:mx,y:1.12,yref:'paper',text:esc(A.opts[x.a])+' →',showarrow:false,xanchor:'right',font:{color:A.cols[x.a]}}]},CFG);
- document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason: its direction shows which of the two leading options it favours, the number its share of the total weight.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`;
- const P=ASK.prices[A.inst],t0=new Date(x.t),t1=new Date(t0);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));
- const lo=new Date(t0);lo.setDate(lo.getDate()-60);const hi=new Date(t1);hi.setDate(hi.getDate()+10);
- const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});
- Plotly.react('askpath',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1.3}}],{height:200,margin:{l:45,r:10,t:10,b:30},font:{family:'Georgia, serif',size:12},
-  shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1.toISOString().slice(0,10),y0:0,y1:1,fillcolor:'#f2f2f0',line:{width:0},layer:'below'}],showlegend:false},CFG);
- const then=A.outcome==='return'?`The price ${x.out<0?'fell':'rose'} ${Math.abs(x.out).toFixed(1)}% over the next ${A.horizon} ${unit} (shaded).`:`Volatility over the next ${A.horizon} ${unit}: ${x.out.toFixed(0)}% (annualised).`;
- document.getElementById('askres').innerHTML=`<div class="take">${then} The right choice was <b>${esc(A.opts[x.y])}</b>; the answer was <b class="${x.ok?'ok':'bad'}">${x.ok?'right':'wrong'}</b>.</div>`;
- const el=document.getElementById('askall');if(el&&el.data)Plotly.relayout(el,{shapes:[{type:'line',xref:'x',yref:'paper',x0:x.t,x1:x.t,y0:0,y1:1,line:{color:'#1f4e79',width:1}}]})}
-function askAll(){const P=ASK.prices[A.inst];const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-200);
+function optBar(x){return '<div class="vs">'+A.opts.map((o,k)=>`<div title="${esc(o)} ${pct(x.p[k])}" style="width:${(x.p[k]*100).toFixed(1)}%;background:${A.cols[k]};color:${A.cols[k]==='#a3a3a3'?INK:'#fff'};opacity:${k===x.a?1:.5}">${esc(o)} ${pct(x.p[k])}</div>`).join('')+'</div>'}
+function hoverOf(r){return `${fmt(r.t)}<br><b>Advice: ${esc(A.opts[r.a])}</b> (${pct(r.p[r.a])}${r.cf?', confident':''})<br>Then ${outText(r)}: `+
+ (r.ok?'✓ right':`✗ wrong, ${esc(A.opts[r.y])} was right`)}
+function askTimeline(){const P=ASK.prices[A.inst],R=A.rows,W=A.freq==='W';const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-(W?120:60));
  const xs=[],ys=[];P.t.forEach((d,k)=>{if(new Date(d)>=c0){xs.push(d);ys.push(P.y[k])}});
- const map=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));const near=t=>{let d=new Date(t);for(let k=0;k<7;k++){const s=d.toISOString().slice(0,10);if(map[s]!==undefined)return map[s];d.setDate(d.getDate()-1)}return null};
- document.getElementById('score').innerHTML=`<div class="metrics"><div>With news<b>${Math.round(A.hit*100)}%</b></div><div>When confident<b>${A.hit_conf===null?'–':Math.round(A.hit_conf*100)+'%'}</b></div><div>Prices &amp; season<b>${Math.round(A.hit_price*100)}%</b></div><div>Usual answer<b>${Math.round(A.hit_major*100)}%</b></div></div><p class="small">Share of right answers over ${A.rows.length} dates after the cutoff; 'when confident': the ${A.n_conf} dates where the chosen option led the next by at least 20 points. Guessing: ${Math.round(100/A.opts.length)}%. 'Usual answer' always says '${esc(A.usual)}', the most common right option while learning; it can score well on plain hit rate by ignoring the other options, so the verdict uses balanced accuracy, which weighs every option equally.</p>`;
- Plotly.newPlot('askall',[{x:xs,y:ys,mode:'lines',line:{color:'#222',width:1},hoverinfo:'skip'},
-  {x:A.rows.map(r=>r.t),y:A.rows.map(r=>near(r.t)),mode:'markers',marker:{size:6,color:A.rows.map(r=>r.ok?'#2e6b30':'#9e2a2b')},text:A.rows.map(r=>r.rec),hovertemplate:'%{x}: %{text}<extra></extra>'}],
-  {height:240,margin:{l:45,r:10,t:10,b:30},showlegend:false,font:{family:'Georgia, serif',size:12},
-   shapes:[{type:'rect',xref:'x',yref:'paper',x0:xs[0],x1:A.cutoff,y0:0,y1:1,fillcolor:'#f2f2f0',line:{width:0},layer:'below'}]},CFG);
- document.getElementById('verdict').innerHTML=`<div class="take">${esc(A.verdict)}</div>`}
+ const step=(W?7:1)*864e5,iso=ms=>new Date(ms).toISOString().slice(0,10);
+ const shapes=[{type:'rect',xref:'x',yref:'y domain',x0:xs[0],x1:A.cutoff,y0:0,y1:1,fillcolor:'#efefec',line:{width:0},layer:'below'}];
+ const ann=[{x:xs[0],y:1,yref:'y domain',xanchor:'left',yanchor:'top',text:'learning',showarrow:false,font:{size:11,color:MUTED}}];
+ let s=0,alt=0;for(let i=1;i<=R.length;i++){if(i<R.length&&R[i].a===R[s].a)continue;
+  const x0=R[s].t,x1=i<R.length?R[i].t:iso(new Date(R[i-1].t).getTime()+step);
+  shapes.push({type:'rect',xref:'x',yref:'y domain',x0,x1,y0:0,y1:1,fillcolor:A.cols[R[s].a],opacity:.15,line:{width:0},layer:'below'});
+  if(i-s>=(W?6:25)){ann.push({x:iso((new Date(x0).getTime()+new Date(x1).getTime())/2),y:alt?.9:1,yref:'y domain',yanchor:'top',
+   text:esc(A.opts[R[s].a]),showarrow:false,font:{size:11,color:INK},bgcolor:'rgba(255,255,255,.75)'});alt=1-alt}
+  s=i}
+ A._shapes=shapes;const ms=W?7:5,tr=[{x:xs,y:ys,mode:'lines',line:{color:INK,width:1.5},hoverinfo:'skip',showlegend:false}];
+ A.opts.forEach((o,k)=>{const I=R.map((r,i)=>i).filter(i=>R[i].a===k);if(!I.length)return;
+  tr.push({x:I.map(i=>R[i].t),y:I.map(i=>near(R[i].t)),mode:'markers',name:o,legendgroup:'o'+k,customdata:I,text:I.map(i=>hoverOf(R[i])),
+   hovertemplate:'%{text}<extra></extra>',marker:{size:ms,color:A.cols[k],line:{color:'#fff',width:1}}});
+  tr.push({type:'bar',x:I.map(i=>R[i].t),y:I.map(()=>1),base:0,yaxis:'y2',width:step*.9,legendgroup:'o'+k,showlegend:false,customdata:I,
+   text:I.map(i=>hoverOf(R[i])),textposition:'none',hovertemplate:'%{text}<extra></extra>',marker:{color:A.cols[k],opacity:I.map(i=>R[i].cf?1:.4)}})});
+ [[true,'Right','circle','#2e6b30'],[false,'Wrong','x','#9e2a2b']].forEach(([ok,nm,sy,c])=>{const I=R.map((r,i)=>i).filter(i=>R[i].ok===ok);
+  tr.push({x:I.map(i=>R[i].t),y:I.map(()=>1.55),yaxis:'y2',mode:'markers',name:nm,customdata:I,text:I.map(i=>hoverOf(R[i])),
+   hovertemplate:'%{text}<extra></extra>',marker:{symbol:sy,size:W?7:4,color:c}})});
+ const el=document.getElementById('asktl');
+ Plotly.newPlot(el,tr,{height:400,margin:{l:55,r:10,t:30,b:30},font:FONT,hovermode:'closest',bargap:0,
+  legend:{orientation:'h',x:0,y:1.1,font:{size:12}},
+  xaxis:{anchor:'y2',showgrid:false},yaxis:{domain:[.3,1],gridcolor:'#eee',title:{text:'price',font:{size:11,color:MUTED}}},
+  yaxis2:{domain:[0,.2],range:[0,2],fixedrange:true,showgrid:false,zeroline:false,tickvals:[.5,1.55],ticktext:['Advice','Right?']},
+  shapes,annotations:ann},CFG);
+ if(el.removeAllListeners)el.removeAllListeners('plotly_click');
+ el.on('plotly_click',e=>{const p=e.points[0];if(!p||typeof p.customdata!=='number')return;const sl=document.getElementById('slider');sl.value=p.customdata;askShow();
+  document.getElementById('ask').scrollIntoView({behavior:'smooth',block:'start'})});
+ const cnt=A.opts.map((o,k)=>[k,R.filter(r=>r.a===k).length]).filter(c=>c[1]);
+ document.getElementById('tlhead').innerHTML=`<div class="bottom"><div class="h">Bottom line for ${esc(A.question.toLowerCase())} · ${esc(A.iname)}</div><div>${esc(action())}</div>
+  <div class="small">Over ${R.length} dates after ${fmt(A.cutoff)} it advised `+cnt.map(([k,n])=>`${chip(k)}${esc(A.opts[k])} ${n}×`).join(' · ')+`; right ${pct(A.hit)} of the time.</div></div>`}
+function askTrust(){const R=A.rows,N=R.length;
+ const T=A.opts.map((o,k)=>{const s=R.filter(r=>r.a===k),n=s.length;return{k,o,n,h:n?s.filter(r=>r.ok).length/n:null,f:R.filter(r=>r.y===k).length/N}});
+ const read=t=>t.n<5?'too few to judge':t.h>=t.f+.1?'clearly better than always doing it':t.h>t.f?'slightly better than always doing it':'no better than always doing it';
+ const best=T.filter(t=>t.n>=5&&t.h>=t.f+.1).sort((a,b)=>(b.h-b.f)-(a.h-a.f))[0];
+ document.getElementById('trust').innerHTML=`<div class="card"><div class="h">Which of its advice to trust</div><table class="ex trust"><tr class="th"><td>When it said</td><td>times</td><td>it was right</td><td>right anyway*</td><td>reading</td></tr>`+
+  T.map(t=>`<tr><td>${chip(t.k)} ${esc(t.o)}</td><td>${t.n}</td><td>${t.n?`<span class="minibar" style="width:${Math.round(t.h*60)}px"></span> ${pct(t.h)}`:'–'}</td><td>${pct(t.f)}</td><td>${read(t)}</td></tr>`).join('')+
+  `</table><div class="small">* how often that option was the right one over the same dates, i.e. what you would score by always doing it. `+
+  (best?`<b>Most useful: '${esc(best.o)}'</b>, right ${pct(best.h)} of ${best.n} times against ${pct(best.f)} by default.`:'None of its advice beat simply always doing the same thing by a clear margin (10 points).')+` This table counts a few dates per advice and is no proof; the bottom line rests on the formal test against prices alone.</div></div>`}
+function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i],u=unitOf();
+ const conf=x.cf?'<span class="badge">confident</span>':'<span class="badge low">low confidence</span>';
+ const res=x.ok?'<span class="res ok">✓ Right</span>':'<span class="res bad">✗ Wrong</span>';
+ document.getElementById('ask').innerHTML=`<div class="two"><div class="card" style="border-top:4px solid ${A.cols[x.a]}"><div class="h">On ${fmt(x.t)} it advised</div>
+  <div class="big">${chip(x.a)}<b>${esc(A.opts[x.a])}</b> ${conf}</div><div class="small">It expected the ${esc(A.bands[x.a])}: ${pct(x.p[x.a])} likely; next best '${esc(A.opts[x.ru])}' at ${pct(x.p[x.ru])}.</div>${optBar(x)}
+  <div class="small">Seen: ${x.n} new article(s) on ${esc(A.iname)}, plus earlier news and prices. Date ${i+1} of ${A.rows.length}.</div></div>
+  <div class="card" style="border-top:4px solid ${A.cols[x.y]}"><div class="h">What happened next</div><div class="big">${res}</div>
+  <div class="small">Over the next ${A.horizon} ${u} ${outText(x)}, so the right call was ${chip(x.y)}<b>${esc(A.opts[x.y])}</b>.</div>
+  <div class="small">${x.ok?'Following the advice would have paid off.':`Following it meant '${esc(A.opts[x.a])}' when '${esc(A.opts[x.y])}' was needed.`}</div></div></div>`;
+ const heads=x.h.length?x.h.map(h=>`<div class="nw"><span class="dir">${h[1]==='bullish'?'▲ price up':h[1]==='bearish'?'▼ price down':'• neutral'}</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period: the advice rests on prices, season and earlier news.</div>';
+ document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News it read that period</div>${heads}</div>`;
+ const g=Object.entries(x.g).filter(e=>e[1]>=.005).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} ${pct(v)}`).join(' · ');
+ document.getElementById('askwhyhead').innerHTML=`<div class="small"><b>${esc(A.opts[x.a])}</b> (${pct(x.p[x.a])}) beat <b>${esc(A.opts[x.ru])}</b> (${pct(x.p[x.ru])}).${g?' Weight by input: '+g+'.':''}</div>`;
+ const R=[...x.r].reverse(),wy=document.getElementById('askwhy');
+ if(!R.length){Plotly.purge(wy);wy.style.display='none';document.getElementById('askwhynote').innerHTML='<p class="small">No input stood out: the model leaned on what was usual while it learned.</p>'}
+ else{wy.style.display='';const mx=Math.max(.1,...R.map(v=>Math.abs(v[2])))*1.45;
+  Plotly.react(wy,[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?A.cols[x.a]:A.cols[x.ru])},
+   text:R.map(v=>pct(v[3])),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} of the weight<extra></extra>'}],
+   {height:80+28*R.length,margin:{l:160,r:30,t:40,b:10},font:FONT,showlegend:false,
+    xaxis:{range:[-mx,mx],showticklabels:false,zeroline:true,zerolinecolor:'#8a8a8a',showgrid:false,fixedrange:true},yaxis:{fixedrange:true},
+    annotations:[{x:-mx,y:1.13,yref:'paper',text:'← for '+esc(A.opts[x.ru]),showarrow:false,xanchor:'left',font:{color:INK,size:11}},
+                 {x:mx,y:1.13,yref:'paper',text:'for '+esc(A.opts[x.a])+' →',showarrow:false,xanchor:'right',font:{color:INK,size:11}}]},CFG);
+  document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason; the number is its share of the total weight.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`}
+ const P=ASK.prices[A.inst],t1=hEnd(x.t),lo=new Date(x.t);lo.setDate(lo.getDate()-(A.freq==='W'?70:30));const hi=new Date(t1);hi.setDate(hi.getDate()+10);
+ const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});
+ const p0=near(x.t),p1=near(t1);
+ Plotly.react('askpath',[{x:xs,y:ys,mode:'lines',line:{color:INK,width:1.5},hovertemplate:'%{x|%d %b %Y}: %{y:.2f}<extra></extra>',showlegend:false},
+  {x:[x.t,t1],y:[p0,p1],mode:'markers',marker:{size:9,color:[A.cols[x.a],A.cols[x.y]],line:{color:'#fff',width:2}},hoverinfo:'skip',showlegend:false}],
+  {height:230,margin:{l:55,r:20,t:34,b:30},font:FONT,yaxis:{gridcolor:'#eee'},xaxis:{showgrid:false},
+   shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1,y0:0,y1:1,fillcolor:A.cols[x.a],opacity:.14,line:{width:0},layer:'below'}],
+   annotations:[{x:x.t,y:1.0,yref:'paper',yanchor:'bottom',xanchor:'right',text:'Advice: <b>'+esc(A.opts[x.a])+'</b>',showarrow:false,font:{size:12,color:INK}},
+    {x:t1,y:1.0,yref:'paper',yanchor:'bottom',xanchor:'left',text:outShort(x)+' · '+(x.ok?'✓ right':'✗ wrong'),showarrow:false,font:{size:12,color:x.ok?'#2e6b30':'#9e2a2b'}}]},CFG);
+ const el=document.getElementById('asktl');if(el&&el.data)Plotly.relayout(el,{shapes:[...A._shapes,{type:'line',xref:'x',yref:'paper',x0:x.t,x1:x.t,y0:0,y1:1,line:{color:'#1f4e79',width:1.5,dash:'dot'}}]})}
+function askAll(){const g=1/A.opts.length,B=[['With news',A.hit,'#1f4e79']];
+ if(A.hit_conf!==null)B.push([`With news, confident dates only (${A.n_conf})`,A.hit_conf,'#6d93bd']);
+ B.push(['Prices & season, no news',A.hit_price,'#b5b5b5'],[`Always '${A.usual}'`,A.hit_major,'#b5b5b5'],['Guessing',g,'#dcdcdc']);const Bv=[...B].reverse();
+ Plotly.newPlot('askscore',[{type:'bar',orientation:'h',y:Bv.map(b=>b[0]),x:Bv.map(b=>b[1]),marker:{color:Bv.map(b=>b[2])},text:Bv.map(b=>pct(b[1])),
+  textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} right<extra></extra>'}],
+  {height:50+34*B.length,margin:{l:250,r:40,t:6,b:34},font:FONT,showlegend:false,bargap:.4,
+   xaxis:{range:[0,1],tickformat:'.0%',gridcolor:'#eee',fixedrange:true,title:{text:'share of right answers',font:{size:11,color:MUTED}}},yaxis:{fixedrange:true}},CFG);
+ document.getElementById('score').innerHTML=`<p class="small">Over ${A.rows.length} dates after the cutoff. 'Confident': dates where the chosen option led the next by at least 20 points. 'Always ${esc(A.usual)}' is the most common right option while learning; it can score well on plain hit rate by ignoring the other options, so the verdict uses balanced accuracy, which weighs every option equally.</p>`;
+ document.getElementById('verdict').innerHTML=`<div class="bottom"><div class="h">Bottom line: what to do</div><div class="big">${esc(action())}</div><div class="small">${esc(A.verdict)}</div></div>`}
 const nav=document.getElementById('nav');STEPS.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+' '+s[0];b.onclick=()=>go(i);nav.appendChild(b)});
 document.querySelectorAll('.tabs').forEach(t=>{const b=t.querySelector('.tab');if(b)b.click()});
 const h=parseInt((location.hash||'').replace('#s',''));go(isNaN(h)?0:h-1);
