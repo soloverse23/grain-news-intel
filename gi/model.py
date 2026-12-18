@@ -119,9 +119,10 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
     lvl = r.fillna(0).cumsum()
     short, long_, year = (5, 20, 250) if daily else (4, 12, 52)
     X["px_ret_l0"] = r
-    X["px_mom_short"] = r.rolling(short).sum()
-    X["px_mom_long"] = r.rolling(long_).sum()
-    X["px_vol"] = r.rolling(long_).std()
+    # windows tolerate missing reports (weekly physical prices): half the window must be present
+    X["px_mom_short"] = r.rolling(short, min_periods=max(2, short // 2)).sum()
+    X["px_mom_long"] = r.rolling(long_, min_periods=long_ // 2).sum()
+    X["px_vol"] = r.rolling(long_, min_periods=long_ // 2).std()
     X["px_dev_year"] = lvl - lvl.rolling(year, min_periods=year // 2).mean()
     ctx = CONTEXT_OF.get(instrument)
     if ctx and ctx in ret:
@@ -131,6 +132,10 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
         # spread: own change minus world-market change over the long window (catch-up / basis)
         X["px_ctx_spread"] = (r.rolling(long_, min_periods=long_ // 2).sum()
                               - c.rolling(long_, min_periods=long_ // 2).sum())
+    # the current period must have complete news (NaN otherwise: dropped); for earlier periods
+    # whose collection is incomplete the lagged news is unknown and counts as none
+    lagged = [c for c in X.columns if c.startswith("news_") and c not in ("news_msi", "news_msi_l0", "news_msi_all")]
+    X[lagged] = X[lagged].where(own.notna(), np.nan).fillna(0).where(own.notna())
     doy = X.index.dayofyear.values / 365.25
     for k in (1, 2):
         X[f"season_sin{k}"], X[f"season_cos{k}"] = np.sin(2 * np.pi * k * doy), np.cos(2 * np.pi * k * doy)

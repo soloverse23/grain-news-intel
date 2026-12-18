@@ -67,7 +67,8 @@ def _story_starts(ev: pd.DataFrame) -> pd.DataFrame:
     return s
 
 
-def early_warning(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str]) -> dict:
+def early_warning(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str],
+                  covered: pd.Series | None = None) -> dict:
     """Per move: warned or not, lead and category of the earliest right-way story; per category
     summary; right-way vs wrong-way coverage."""
     P = daily_panel(prices)
@@ -78,6 +79,9 @@ def early_warning(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str]
             continue
         px = P[inst].dropna()
         ep, thrs[inst] = episodes(px)
+        if covered is not None and len(ep):   # only moves whose news window was fully collected
+            ok = covered.reindex(px.index).fillna(False).astype(bool).values
+            ep = ep[[bool(ok[max(i - PRE_DAYS, 0):j].all()) for i, j in zip(ep["i0"], ep["iR"])]]
         idx = px.index
         s = st_all[st_all["inst"] == signal_of(inst)].copy()
         s["i"] = idx.searchsorted(s["date"].values, side="left")
@@ -196,9 +200,10 @@ def agility_summary(a: pd.DataFrame, curve: pd.DataFrame | None = None) -> dict:
 
 
 def report(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str], replays: dict, K: int,
-           summary: pd.DataFrame | None = None) -> dict:
-    """Everything step 10 shows. replays: instrument -> replay result of the 5-day decision."""
-    ew = early_warning(ev, prices, instruments)
+           summary: pd.DataFrame | None = None, covered: pd.Series | None = None) -> dict:
+    """Everything step 10 shows. replays: instrument -> replay result of the 5-day decision.
+    covered: business days with complete news collection (moves elsewhere are not judged)."""
+    ew = early_warning(ev, prices, instruments, covered)
     P = daily_panel(prices)
     ags, curves, per, news_share = [], [], [], []
     for inst, r in replays.items():
@@ -212,7 +217,8 @@ def report(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str], repla
         if len(c):
             c["instrument"] = inst
             curves.append(c)
-        news_share += [g.get("news", np.nan) for g in r["rows"]["groups"]]
+        # rows whose explanation has no weight at all (fully regularised) carry no information
+        news_share += [g.get("news", np.nan) for g in r["rows"]["groups"] if sum(g.values()) > 0]
     A = pd.concat(ags) if ags else pd.DataFrame()
     C = pd.concat(curves).groupby("day")[["news", "no_news"]].mean().reset_index() if curves else pd.DataFrame()
     out = {"early": ew, "agility": A, "agility_curve": C, "agility_by_instrument": pd.DataFrame(per),

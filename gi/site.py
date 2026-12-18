@@ -23,7 +23,7 @@ from .model import returns
 
 OUT = config.ROOT / "site"
 GREEN = "#2e6b30"
-MIN_TEST = {"W": 52, "D": 250}   # out-of-sample periods a decision needs before its results are shown
+MIN_TEST = {"W": 26, "D": 100}   # out-of-sample periods a decision needs before its results are shown
 
 
 def _fig(fig: go.Figure, height: int | None = None) -> dict:
@@ -43,6 +43,10 @@ def _option_colors(dec) -> list[str]:
     if dec.outcome != "return":
         return ["#8a8a8a"] * (dec.K - 1) + [RED]
     return [RED, BLUE] if dec.K == 2 else [RED] + ["#8a8a8a"] * (dec.K - 2) + [BLUE]
+
+
+def _pct(v) -> str:
+    return "–" if v is None or pd.isna(v) else f"{v:.0%}"
 
 
 def _take(t: str) -> str:
@@ -69,17 +73,23 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     num = lambda x: f"{int(x):,}"  # noqa: E731
 
     # 1 collect
-    a = store.query("SELECT substr(date, 1, 4) AS year, publication FROM articles")
-    top = a["publication"].value_counts().index[:6]
-    a["source"] = a["publication"].where(a["publication"].isin(top), "other")
-    t = a.groupby(["year", "source"]).size().unstack(fill_value=0)
-    fig = go.Figure([go.Bar(x=t.index, y=t[c], name=c, marker_color=LIGHT if c == "other" else charts.SERIES[k % 6])
-                     for k, c in enumerate(t.columns)])
+    a = store.query("SELECT id, substr(date, 1, 4) AS year, publication FROM articles")
+    dd = store.read("dedup", ["id", "is_canonical"])
+    canon = set(dd["id"][dd["is_canonical"].astype(bool)]) if len(dd) else set(a["id"])
+    rel_ids = refine.final_relevant_ids(store.read("relevance"))
+    a["kind"] = np.where(a["id"].isin(rel_ids), "about Romania's grain trade",
+                         np.where(a["id"].isin(canon), "other topics", "copies of a story"))
+    t = a.groupby(["year", "kind"]).size().unstack(fill_value=0)
+    kinds = [("about Romania's grain trade", BLUE), ("other topics", LIGHT), ("copies of a story", "#e8e8e8")]
+    fig = go.Figure([go.Bar(x=t.index, y=t[k], name=k, marker_color=c) for k, c in kinds if k in t])
     fig.update_layout(barmode="stack")
-    figs["collect"] = _fig(style(fig, "", 300, "articles"))
+    figs["collect"] = _fig(style(fig, "", 300, "headlines found"))
+    n_rel_year = t.get("about Romania's grain trade", pd.Series(dtype=int))
+    years = sorted(a["year"].unique())
+    missing = [str(y) for y in range(int(years[0]), int(years[-1]) + 1) if str(y) not in years] if years else []
     crawl = config.dataset() == "crawl"
     label = config.DATASETS[config.dataset()] + (" · real prices (EC Romania, CBOT)" if prices.is_real(p) else " · synthetic prices")
-    busiest = a["year"].value_counts().idxmax()
+    busiest = n_rel_year.idxmax() if len(n_rel_year) else a["year"].value_counts().idxmax()
     pinfo = prices.info(p)
     real = prices.is_real(p)
     unit = dict(zip(pinfo["instrument"], pinfo["unit"])) if len(pinfo) else {}
@@ -101,10 +111,14 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                      "context for the Romanian prices and the basis of the daily (five-day) question." + cov_txt + "</p>"
                      if real else "<p class='small bad'>Synthetic test prices: results have no empirical meaning.</p>"))
     steps.append(("Collect", "What news is there?",
-                  _flow("2017–2024" if crawl else "test archive", "GDELT news index" if crawl else "synthetic news + prices",
-                        "search: grain × Romania", num(len(a)), f"articles · {a['publication'].nunique()} sources")
+                  _flow(f"{num(len(a))}" if crawl else "test archive",
+                        "headlines found in the GDELT news index" if crawl else "synthetic news + prices",
+                        "keep grain × Romania", num(len(rel_ids & set(a["id"]))),
+                        f"relevant stories · {a[a['id'].isin(rel_ids)]['publication'].nunique()} sources")
                   + "<div class='chart' id='collect'></div>"
-                  + _take(f"Busiest year: {busiest}. Largest source: {a['publication'].value_counts().index[0]}.")
+                  + _take(f"Most grain news: {busiest}. Most of what the search returns is off-topic or repeated; "
+                          "only the blue part is used."
+                          + (f" Not collected yet: {', '.join(missing)}." if crawl and missing else ""))
                   + price_html
                   + _why("The news index is searched day by day for grain terms together with Romania or the Black "
                          "Sea. Only public listings are kept: headline, date, source, link." if crawl else
@@ -238,10 +252,15 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
             continue
         figs[f"ll_{inst}"] = _fig(charts.lead_lag(ll), 260)
         sig = ll[(ll["p_value"] < 0.05) & (ll["lag_weeks"] > 0)]
-        if len(sig):
-            r = sig.loc[sig["pearson_r"].abs().idxmax()]
-            vtxt[inst] = (f"Yes for {name(inst)}: the signal is followed by price moves {int(r['lag_weeks'])} week(s) later "
-                          f"(r = {r['pearson_r']:.2f}).")
+        pos, neg = sig[sig["pearson_r"] > 0], sig[sig["pearson_r"] < 0]
+        if len(pos):
+            r = pos.loc[pos["pearson_r"].idxmax()]
+            vtxt[inst] = (f"Yes for {name(inst)}: prices move the way the news pointed {int(r['lag_weeks'])} week(s) "
+                          f"later (r = {r['pearson_r']:.2f}).")
+        elif len(neg):
+            r = neg.loc[neg["pearson_r"].idxmin()]
+            vtxt[inst] = (f"Not as expected for {name(inst)}: {int(r['lag_weeks'])} week(s) after the news, prices tend "
+                          f"to move against it (r = {r['pearson_r']:.2f}); news may come after a move that then reverses.")
         elif (ll["p_value"] < 0.05).any():
             vtxt[inst] = f"Partly for {name(inst)}: news and prices move together, but news does not lead."
         else:
@@ -266,6 +285,9 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     # results are shown only for decisions tested on enough out-of-sample periods
     good = {k: v for k, v in eng["decisions"].items() if len(v["P"]) >= MIN_TEST.get(v.get("freq", "W"), 52)}
     eng = {**eng, "decisions": good}
+    prelim = (f"<p class='small bad'>Preliminary: news collection is complete for {cov:.0%} of weeks; models are "
+              "tested only on those weeks, so the numbers below will change when collection finishes.</p>"
+              if cov is not None and cov < 0.999 else "")
     if not good:
         covw = f"{cov:.0%} of weeks" if cov is not None else "part of the period"
         steps.append(("Results", "Can it learn good decisions?",
@@ -315,6 +337,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     steps.append(("Learn", "Can it learn good decisions?",
                   _flow(num(len(st_)), "decision questions", "learn past → test future", f"{nyes} / {len(st_)}",
                         "where news clearly helps")
+                  + prelim
                   + "<div class='chart' id='learn'></div>"
                   + _take(f"News gave a clear, non-random gain in {nyes} of {len(st_)} cases.")
                   + "<h4>When it is confident, how often is it right?</h4><div class='chart' id='conf'></div>"
@@ -343,7 +366,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
         r = replay.run(dec, inst, pd.Timestamp(cutoff), d, pns[dec.freq], returns(p, dec.freq), p, item["best_model"],
                        msi_w=ws.msi(dec.freq, inst, cutoff))
         if "error" in r:
-            mid = px[inst].dropna().index
+            pn_ = pns[dec.freq]
+            mid = pn_.index[pn_["MSI_all"].notna()]          # periods with complete news
             c2 = mid[int(len(mid) * .5)]
             r = replay.run(dec, inst, c2, d, pns[dec.freq], returns(p, dec.freq), p,
                            item["best_model"], msi_w=ws.msi(dec.freq, inst, c2))
@@ -354,7 +378,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
             five[inst] = r
         nh = 3 if dec.freq == "W" else 2
         ask["items"][f"{dk}|{inst}"] = {
-            "question": dec.question, "inst": inst, "opts": dec.options, "bands": dec.bands(),
+            "question": dec.question, "inst": inst, "iname": name(inst), "opts": dec.options, "bands": dec.bands(),
             "cols": _option_colors(dec),
             "exact": bool(r.get("reasons_exact", True)), "freq": dec.freq, "horizon": dec.horizon,
             "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
@@ -372,7 +396,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     qopts = "".join(f"<option value='{k}'>{html.escape(v['question'])} — {html.escape(name(v['inst']))}</option>"
                     for k, v in ask["items"].items())
     steps.append(("Ask", "Would it have advised you well?",
-                  "<p class='small'>The system learned from the data up to the cutoff only. Pick a question and step "
+                  prelim + "<p class='small'>The system learned from the data up to the cutoff only. Pick a question and step "
                   "through the dates that followed: its answer, then what really happened.</p>"
                   f"<select id='q' onchange='askInit()'>{qopts}</select>"
                   "<div class='stepper'><button onclick='askMove(-1)'>◀</button><input id='slider' type='range' min='0' "
@@ -388,17 +412,19 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
 
     # 10 result
     from . import effect
-    R = effect.report(sev, p, engine.daily_instruments(p, insts), five, decs["five_day"].K if "five_day" in decs else 3, st_)
+    covd = pns["D"]["MSI_all"].notna() if "MSI_all" in pns["D"] else None
+    R = effect.report(sev, p, engine.daily_instruments(p, insts), five, decs["five_day"].K if "five_day" in decs else 3, st_,
+                      covered=covd)
     ew, ag = R["early"], R["agility_summary"]
     if len(ew["moves"]):
         by = ew["by_category"].dropna(subset=["mean_lead_days"]).sort_values("mean_lead_days")
         fig = go.Figure(go.Bar(x=by["mean_lead_days"], y=by["category"], orientation="h", marker_color=BLUE,
-                               text=[f"{l:.1f} days · {cv:.0%} of moves · {ct:.0%} of alarms true"
+                               text=[f"{l:.1f} days · {cv:.0%} of moves" + (f" · {ct:.0%} of alarms true" if pd.notna(ct) else "")
                                      for l, cv, ct in zip(by["mean_lead_days"], by["coverage"], by["came_true"])],
                                textposition="outside", cliponaxis=False))
         fig.update_xaxes(range=[0, by["mean_lead_days"].max() * 2.4])
         figs["lead"] = _fig(style(fig, "", 70 + 34 * len(by), xtitle="average trading days before the market showed the move"))
-        body = (_flow(num(len(ew["moves"])), "big price moves", "was there news first?", f"{ew['coverage']:.0%}",
+        body = prelim + (_flow(num(len(ew["moves"])), "big price moves", "was there news first?", f"{ew['coverage']:.0%}",
                       f"warned · median {ew['median_lead']:.0f} days earlier")
                 + "<h4>1 · How many days earlier does it warn?</h4>"
                 + f"<div class='metrics'><div>Early-warning lead<b>{ew['median_lead']:.0f} trading days</b></div>"
@@ -411,10 +437,11 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                 + "<h4>2 · How much does the market depend on the news?</h4>"
                 + f"<div class='metrics'><div>News pointed the right way<b>{ew['coverage']:.0%}</b></div>"
                   f"<div>…the wrong way<b>{ew['wrong_way_coverage']:.0%}</b></div>"
-                  f"<div>News share of decision weight<b>{R['news_weight_share']:.0%}</b></div></div>"
+                  f"<div>News share of decision weight<b>{_pct(R['news_weight_share'])}</b></div></div>"
                 + _take(f"Right-way news came before {R['dependence_points']:.0f} points more of the big moves than "
-                        f"wrong-way news. News carries on average {R['news_weight_share']:.0%} of the weight in the "
-                        "5-day decision."))
+                        "wrong-way news. " + (f"News carries on average {R['news_weight_share']:.0%} of the weight in "
+                        "the 5-day decision." if pd.notna(R['news_weight_share']) else
+                        "The 5-day decision found no input worth weighting yet (too little data).")))
         if ag:
             C = R["agility_curve"]
             fig = go.Figure()
@@ -530,7 +557,7 @@ function go(k){if(k<0||k>=STEPS.length)return;cur=k;
  document.getElementById('back').style.visibility=k?'visible':'hidden';
  const nx=document.getElementById('next');nx.style.visibility=k<STEPS.length-1?'visible':'hidden';
  if(k<STEPS.length-1)nx.textContent='Next: '+STEPS[k+1][0]+' →';
- location.hash='s'+(k+1);window.scrollTo(0,0);setTimeout(()=>{drawVisible();if(k===STEPS.length-1)askInit()},30)}
+ location.hash='s'+(k+1);window.scrollTo(0,0);setTimeout(()=>{drawVisible();if(document.querySelector('section.on #q'))askInit()},30)}
 function showInst(kind,inst,btn){document.querySelectorAll('.inst-'+kind).forEach(e=>e.style.display=e.dataset.inst===inst?'block':'none');
  btn.parentNode.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b===btn));setTimeout(drawVisible,20)}
 function srcExplain(){const s=document.getElementById('srcsel');document.getElementById('srcexp').textContent=SRCEXP[s.value]}
@@ -549,7 +576,7 @@ function askWhy(x){const g=x.g;
  <div class="small">Weight by input: ${gt}</div></div>`}
 function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i];const unit=A.freq==='W'?'weeks':'trading days';
  const heads=x.h.length?x.h.map(h=>`<div><span style="color:${h[1]==='bullish'?'#1f4e79':h[1]==='bearish'?'#9e2a2b':'#8a8a8a'}">■</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period.</div>';
- document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b>${x.cf?' · confident':''}</div>${optBar(x)}<div class="small">${x.n} new article(s) on ${A.inst}, plus earlier news and prices</div></div>`+askWhy(x);
+ document.getElementById('ask').innerHTML=`<div class="card"><div class="h">Answer on ${fmt(x.t)} · learned up to ${fmt(A.cutoff)}</div><div class="big"><b>${esc(x.rec)}</b>${x.cf?' · confident':''}</div>${optBar(x)}<div class="small">${x.n} new article(s) on ${esc(A.iname)}, plus earlier news and prices</div></div>`+askWhy(x);
  document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News behind it</div>${heads}</div>`;
  const R=[...x.r].reverse(),mx=Math.max(0.1,...R.map(v=>Math.abs(v[2])))*1.35;
  Plotly.react('askwhy',[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?A.cols[x.a]:A.cols[x.ru])},
