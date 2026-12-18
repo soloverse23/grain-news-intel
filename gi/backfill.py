@@ -315,6 +315,13 @@ def _fetch_one(url: str) -> dict:
         try:
             r = _session.get(url, timeout=20, stream=True, allow_redirects=True)
             out["http"] = r.status_code
+            if r.status_code == 429:  # throttled: back off once, then leave it for a later pass
+                if attempt == 0:
+                    ra = r.headers.get("Retry-After", "")
+                    time.sleep(min(int(ra), 60) if ra.isdigit() else 20)
+                    continue
+                out["status"] = "rate_limited"
+                return out
             if r.status_code in (401, 402, 403):
                 out["status"] = "blocked_or_paywall"
                 return out
