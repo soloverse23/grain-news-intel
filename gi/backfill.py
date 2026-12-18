@@ -39,6 +39,7 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 import requests
+import urllib3
 
 from . import store
 from .config import USER_AGENT, WORKSPACE
@@ -399,12 +400,16 @@ def _fetch_one(url: str) -> dict:
                 return out
             html = r.raw.read(MAX_BYTES, decode_content=True)  # bytes: trafilatura detects the charset
             break
-        except requests.RequestException:
+        except (requests.RequestException, urllib3.exceptions.HTTPError, OSError):
+            # urllib3 errors raised while reading the body are not RequestExceptions
             time.sleep(3)
     else:
         return out
-    doc = trafilatura.bare_extraction(html, url=url, with_metadata=True, include_comments=False,
-                                      include_tables=False, favor_precision=True)
+    try:
+        doc = trafilatura.bare_extraction(html, url=url, with_metadata=True, include_comments=False,
+                                          include_tables=False, favor_precision=True)
+    except Exception:  # noqa: BLE001  malformed page
+        doc = None
     if doc is None:
         out["status"] = "no_text"
         return out
@@ -449,7 +454,12 @@ def fetch(max_urls: int | None = None, workers: int = 24, batch: int = 2000, pro
                     break
                 if i:
                     time.sleep(DOMAIN_DELAY)
-                x = _fetch_one(r.url)
+                try:
+                    x = _fetch_one(r.url)
+                except Exception as e:  # noqa: BLE001  one bad link must not end the whole pass
+                    x = {"url": r.url, "status": "error", "http": 0, "title": "", "date": "",
+                         "text": "", "language": ""}
+                    print(f"fetch error {type(e).__name__}: {r.url}", file=sys.stderr, flush=True)
                 x.update(id=r.id, domain=r.domain, gdelt_title=r.title, seendate=r.seendate)
                 res.append(x)
             return res
