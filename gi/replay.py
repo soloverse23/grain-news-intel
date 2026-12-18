@@ -150,6 +150,21 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     block = 4 if dec.freq == "W" else 10
     best_base = "price_only" if rows["price_only_correct"].mean() >= rows["majority_correct"].mean() else "majority"
     test = paired_test(P, "model", best_base, block=block)
+    rows["usual"] = dec.options[major]
+    pe = path_eval(dec, prices, instrument, rows)
+    path = {}
+    if pe is not None:
+        rows = rows.join(pe.drop(columns=[c for c in pe.columns if c in rows]))
+        ok = rows["y_path"] >= 0
+        rows["correct_path"] = (rows["answer"] == rows["y_path"]) & ok
+        r = rows[ok]
+        path = {"window": eval_window(dec), "n_path": int(ok.sum()),
+                "hit_path": float((r["answer"] == r["y_path"]).mean()),
+                "hit_path_price": float((r["price_answer"] == r["y_path"]).mean()),
+                "hit_path_usual": float((r["y_path"] == major).mean()),
+                "pay": float(r["pay"].mean()), "pay_price": float(r["pay_price"].mean()),
+                "pay_usual": float(r["pay_usual"].mean()),
+                "pay_p": _pay_test(r["pay"].values - r["pay_price"].values, block)}
     return {"rows": rows, "n": len(rows), "train_start": D.index[0], "train_end": D.index[tr_end - 1],
             "cutoff": D.index[cut - 1], "test_end": D.index[-1], "hyperparameters": hp,
             "hit": rows["correct"].mean(), "confident_share": rows["confident"].mean(),
@@ -157,7 +172,20 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
             "hit_price_only": rows["price_only_correct"].mean(),
             "hit_majority": rows["majority_correct"].mean(), "best_baseline": best_base, "chance": 1 / K,
             "usual_option": dec.options[major],
-            "test": test, "reasons_exact": model_name == "Logistic regression", "series": D.index}
+            "test": test, "reasons_exact": model_name == "Logistic regression", "series": D.index, **path}
+
+
+def _pay_test(diff: np.ndarray, block: int, n: int = 2000, seed: int = 0) -> float:
+    """One-sided moving-block bootstrap p-value that the mean payoff difference is <= 0."""
+    diff = diff[~np.isnan(diff)]
+    if len(diff) < 2 * block:
+        return float("nan")
+    rng, m = np.random.default_rng(seed), len(diff)
+    nb = int(np.ceil(m / block))
+    starts = rng.integers(0, m - block + 1, size=(n, nb))
+    idx = (starts[:, :, None] + np.arange(block)).reshape(n, -1)[:, :m]
+    boot = diff[idx].mean(1)
+    return float(((boot - boot.mean() + diff.mean()) <= 0).mean())
 
 
 PREFERRED_CUTOFF = "2021-12-31"
@@ -187,3 +215,45 @@ def verdict(r: dict) -> str:
     if t["diff"] > 0:
         return "Unclear: the news-based model did somewhat better, but the gap is within chance variation."
     return "No: over this test period the news-based model did not beat the no-news baseline."
+
+
+# ---- path-aware evaluation -------------------------------------------------------------------
+# The decision label looks at one date (the end of the horizon). A trader judges a call by the
+# whole price path after it: a "sell" followed by a small rise and then a steep fall was a good
+# sale. The window below extends to twice the horizon (at least four weeks / twenty trading
+# days); the outcome is the average price over that window, i.e. what selling or buying evenly
+# over it would have got. The rule is symmetric: a call right at the deadline can turn out wrong.
+
+def eval_window(dec: Decision) -> int:
+    return max(4 if dec.freq == "W" else 20, 2 * dec.horizon)
+
+
+def action_signs(dec: Decision) -> np.ndarray:
+    """Exposure of each option to the price: -1 gains when it falls (sell, hedge, ship now),
+    +1 gains when it rises (buy, store, defer), 0 waits."""
+    s = np.zeros(dec.K)
+    s[0], s[-1] = -1, 1
+    return s
+
+
+def path_eval(dec: Decision, prices: pd.DataFrame, instrument: str, rows: pd.DataFrame) -> pd.DataFrame | None:
+    """Per replay row: average price change over the evaluation window (%), the option whose band
+    it falls in, and the payoff (% of the price) of the model's, the no-news twin's and the usual
+    answer versus waiting. None for volatility decisions (already measured over a window)."""
+    if dec.outcome != "return":
+        return None
+    from .prices import daily_panel
+    px = daily_panel(prices)[instrument].dropna()
+    px = px.resample("W-FRI").last().dropna() if dec.freq == "W" else px.asfreq("B").ffill().dropna()
+    W, sg = eval_window(dec), action_signs(dec)
+    v = px.values
+    pos = px.index.searchsorted(pd.DatetimeIndex(rows["period"]), side="right") - 1
+    avg = np.array([(v[i + 1:i + W + 1].mean() / v[i] - 1) * 100 if 0 <= i and i + W < len(v) else np.nan for i in pos])
+    y2 = np.where(np.isnan(avg), -1, np.digitize(np.nan_to_num(avg), dec.cuts))
+    major = dec.options.index(rows["usual"].iloc[0]) if "usual" in rows else None
+    out = pd.DataFrame({"path_move": avg, "y_path": y2,
+                        "pay": sg[rows["answer"].values] * avg,
+                        "pay_price": sg[rows["price_answer"].values] * avg}, index=rows.index)
+    if major is not None:
+        out["pay_usual"] = sg[major] * avg
+    return out

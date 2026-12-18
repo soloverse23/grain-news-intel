@@ -431,12 +431,17 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
             "outcome": dec.outcome, "cutoff": f"{r['cutoff']:%Y-%m-%d}", "train_start": f"{r['train_start']:%Y-%m-%d}",
             "hit": r["hit"], "hit_conf": None if pd.isna(r["hit_confident"]) else r["hit_confident"],
             "n_conf": int(r["rows"]["confident"].sum()), "hit_price": r["hit_price_only"], "hit_major": r["hit_majority"],
-            "verdict": replay.verdict(r), "usual": r["usual_option"],
+            "verdict": replay.verdict(r), "usual": r["usual_option"], "unit": unit.get(inst, ""),
+            "path": ({k: (None if pd.isna(r[k]) else round(float(r[k]), 4)) for k in
+                      ("window", "n_path", "hit_path", "hit_path_price", "hit_path_usual", "pay", "pay_price", "pay_usual", "pay_p")}
+                     if "window" in r else None),
             "rows": [{"t": f"{x.period:%Y-%m-%d}", "rec": x.recommendation, "conf": round(float(x.confidence), 3),
                       "out": round(float(x.outcome), 2), "ok": bool(x.correct), "n": int(x.n_articles),
                       "h": [[ti, di, pu] for ti, di, pu in x.headlines[:nh]],
                       "p": [round(v, 3) for v in x.probs], "a": int(x.answer), "ru": int(x.runner_up),
-                      "y": int(x.y), "cf": bool(x.confident), "r": x.reasons, "g": x.groups} for x in rows.itertuples()]}
+                      "y": int(x.y), "cf": bool(x.confident), "r": x.reasons, "g": x.groups,
+                      **({"y2": int(x.y_path), "pm": round(float(x.path_move), 2), "pay": round(float(x.pay), 2)}
+                         if "y_path" in rows and x.y_path >= 0 else {})} for x in rows.itertuples()]}
     for inst in insts:
         s = px[inst].dropna()
         ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
@@ -457,7 +462,8 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                   "<h4>What it advised, date by date</h4><div id='tlhead'></div>"
                   "<div class='chart' id='asktl'></div>"
                   "<p class='small'>Top: the price, with each stretch shaded in the colour of the advice given then. "
-                  "Bottom: the advice itself (faded = not confident) and whether it was right (● right, ✕ wrong). "
+                  "Bottom: the advice itself (faded = not confident) and whether it was right, judged over the weeks after it: "
+                  "● right, ○ right later (wrong at the deadline, right over the following weeks), ⊗ right only briefly, ✕ wrong. "
                   "Click any date to open it below.</p>"
                   "<div id='trust'></div>"
                   "<h4>One date up close</h4>"
@@ -570,6 +576,59 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                  + "Only rows marked ✓ pass both the significance test and the placebo.</p>"
                  + "<div class='chart' id='proof'></div>")
 
+    # judged like a trader: the whole price path after each call, and what following it gained
+    trade_txt = ""
+    prow_ = [{"q": v["question"], "inst": v["iname"], "hit": v["hit"], "hit_price": v["hit_price"], **v["path"]}
+             for v in ask["items"].values() if v.get("path")]
+    if prow_:
+        T = pd.DataFrame(prow_)
+        agg = T.groupby("q", sort=False)[["hit", "hit_path", "hit_path_price", "pay", "pay_price", "pay_usual"]].mean()
+        fig = go.Figure()
+        for col, nm, c in (("pay_usual", "always the usual answer", LIGHT), ("pay_price", "prices & season, no news", GREY),
+                           ("pay", "with news", BLUE)):
+            fig.add_trace(go.Bar(y=agg.index, x=agg[col], name=nm, orientation="h", marker_color=c,
+                                 text=[f"{v:+.2f}%" for v in agg[col]], textposition="outside", cliponaxis=False,
+                                 hovertemplate="%{y}: %{x:+.2f}% per call (" + nm + ")<extra></extra>"))
+        fig.add_vline(x=0, line_color=INK, line_width=1)
+        mxp = float(np.nanmax(np.abs(agg[["pay", "pay_price", "pay_usual"]].to_numpy(float)))) * 1.6 or 1
+        fig.update_xaxes(range=[-mxp, mxp], ticksuffix="%")
+        fig.update_yaxes(autorange="reversed")
+        style(fig, "", 120 + 70 * len(agg), xtitle="average gain per call versus waiting (% of the price)")
+        figs["trade"] = _fig(fig, lay=dict(barmode="group", hovermode="closest", bargap=.25,
+                                           legend=dict(orientation="h", y=1.0, yanchor="bottom", x=0, traceorder="reversed"),
+                                           margin=dict(l=50, r=10, t=40, b=45)))
+        # every decision x commodity case counts once (the daily question has five times more calls)
+        m_hit, m_path, m_pay, m_pp = (float(T[c].mean()) for c in ("hit", "hit_path", "pay", "pay_price"))
+        n_ahead = int((T["pay"] > T["pay_price"]).sum())
+        from .model import benjamini_hochberg
+        ok_p = T["pay_p"].notna()
+        T.loc[ok_p, "pay_q"] = benjamini_hochberg(T.loc[ok_p, "pay_p"].reset_index(drop=True)).values
+        n_raw = int(((T["pay"] > T["pay_price"]) & (T["pay_p"] < 0.05)).sum())
+        n_clear = int(((T["pay"] > T["pay_price"]) & (T["pay_q"] < 0.05)).sum())
+        n_worse = int(((T["pay"] < T["pay_price"]) & (T["pay_p"] > 0.95)).sum())
+        q_min = float(T["pay_q"].min()) if ok_p.any() else float("nan")
+        trade_txt = (f"Judged like a trader, following the advice with news gained {m_pay:+.2f}% of the price per call "
+                     f"against {m_pp:+.2f}% with prices alone.")
+        body += ("<h4>2 · Judged like a trader</h4>"
+                 "<p class='small'>A call is not judged on one day only. A 'sell' followed by a small rise and then a "
+                 "steep fall was a good sale, so each call is also judged over the weeks after it (twice its horizon, "
+                 "at least four weeks), using the average price: what selling or buying evenly over that time would "
+                 "get. The rule is symmetric: a call right for a few days that the market then turns against counts "
+                 "as wrong. Gain per call: the average price move over that window in the direction of the advice, "
+                 "versus waiting.</p>"
+                 f"<div class='metrics'><div>Right at the deadline<b>{m_hit:.0%}</b></div>"
+                 f"<div>Right over the following weeks<b>{m_path:.0%}</b></div>"
+                 f"<div>Gain per call, with news<b>{m_pay:+.2f}%</b></div><div>…prices alone<b>{m_pp:+.2f}%</b></div></div>"
+                 "<div class='chart' id='trade'></div>"
+                 + _take(f"Judging over the whole path changes the hit rate only a little ({m_hit:.0%} → {m_path:.0%}): "
+                         "calls rescued by a later move are about as many as calls a later move overturns. In money, news "
+                         f"added {m_pay - m_pp:+.2f} points per call over prices alone (average of the {len(T)} cases) and was ahead "
+                         f"in {n_ahead} of them. It was ahead at the 5% level in {n_raw} of "
+                         f"{len(T)} decision × commodity cases (about {0.05 * len(T):.0f} expected by luck) and behind in "
+                         f"{n_worse}; after correcting for testing {len(T)} cases at once, "
+                         + (f"{n_clear} remain clear." if n_clear else f"none is proven on its own (lowest q = {q_min:.2f}).")
+                         + " A consistent hint that news helps when calls are judged in money over weeks, not yet proof. "
+                         "Replays after the cutoff only; no transaction or storage costs."))
     if len(ew["moves"]):
         by = ew["by_category"].dropna(subset=["came_true"]).sort_values("came_true")
         if len(by):
@@ -584,7 +643,7 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
             style(fig, "", 100 + 34 * len(by),
                   xtitle=f"strong stories followed by a big move their way within {effect.MOVE_DAYS} trading days")
             figs["alarm"] = _fig(fig, lay=dict(margin=dict(l=50, r=10, t=35, b=45), hovermode="closest"))
-        body += ("<h4>2 · Is a strong story an alarm?</h4>"
+        body += ("<h4>3 · Is a strong story an alarm?</h4>"
                  f"<div class='metrics'><div>Strong stories that came true<b>{ew['came_true']:.0%}</b></div>"
                  f"<div>By chance<b>{ew['chance']:.0%}</b></div>"
                  f"<div>Typical head start<b>{ew['median_lead']:.0f} trading days</b></div></div>"
@@ -607,7 +666,7 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
         figs["agility"] = _fig(style(fig, "", 260, "share giving the right option",
                                      xtitle="trading days from the day the market showed the move"))
         gain_days = ag["agility_gain"]
-        body += ("<h4>3 · Does it let you act earlier?</h4>"
+        body += ("<h4>4 · Does it let you act earlier?</h4>"
                  f"<div class='metrics'><div>Days gained<b>{gain_days:+d}</b></div>"
                  f"<div>Moves called earlier<b>{ag['earlier']:.0%}</b></div><div>…later<b>{ag['later']:.0%}</b></div></div>"
                  + "<div class='chart' id='agility'></div>"
@@ -631,11 +690,11 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
     if d_ok == 0:
         acts.append(("Don't", "Time buying and selling on headlines",
                      f"None of the {len(dirn)} direction questions (sell/wait/buy, hedge, store) improved clearly with news. "
-                     "Prices and the time of year carried the useful information."))
+                     "Prices and the time of year carried the useful information. " + trade_txt))
     acts.append(("Keep", "A system that reruns itself",
                  f"Crawlers for {a_sites} news sites, cleaning, relevance, extraction and honest walk-forward tests with a "
                  "placebo: rerun them on new months and the answers update, with the same safeguards."))
-    body += ("<h4>4 · What it changes for a grain business</h4><div class='impact'>"
+    body += ("<h4>5 · What it changes for a grain business</h4><div class='impact'>"
              + "".join(f"<div class='imp {k.lower().replace(chr(39), '')}'><div class='tag'>{k}</div><b>{html.escape(t)}</b>"
                        f"<div class='small'>{html.escape(x)}</div></div>" for k, t, x in acts) + "</div>")
     body += (_flow(num(n_art), f"articles from {a_sites} sites, Feb 2022 – Dec 2026" if crawl else "articles",
@@ -748,7 +807,14 @@ const INK='#222',MUTED='#6b6b6b',FONT={family:'Georgia, serif',size:12};
 const pct=v=>Math.round(v*100)+'%';
 function chip(k){return `<span class="chip" style="background:${A.cols[k]}"></span>`}
 function unitOf(){return A.freq==='W'?(A.horizon===1?'week':'weeks'):'trading days'}
-function hEnd(t){const t1=new Date(t);if(A.freq==='W')t1.setDate(t1.getDate()+7*A.horizon);else t1.setDate(t1.getDate()+Math.round(A.horizon*1.4));return t1.toISOString().slice(0,10)}
+function hEnd(t,n){n=n||A.horizon;const t1=new Date(t);if(A.freq==='W')t1.setDate(t1.getDate()+7*n);else t1.setDate(t1.getDate()+Math.round(n*1.4));return t1.toISOString().slice(0,10)}
+function winTxt(){const n=A.path.window;return A.freq==='W'?n+' weeks':n+' trading days'}
+function grade(x){if(x.y2===undefined)return x.ok?'R':'W';const a=x.ok,b=x.a===x.y2;return a&&b?'R':!a&&b?'L':a&&!b?'B':'W'}
+function okP(x){return x.y2===undefined?x.ok:x.a===x.y2}
+const GL={R:['✓','Right','ok'],L:['◐','Right later','ok'],B:['◑','Right only briefly','bad'],W:['✗','Wrong','bad']};
+function money(x,v){const p=near(x.t);if(p===null||(A.unit||'').indexOf('EUR/t')<0)return '';return ' (≈ '+(v>=0?'+':'−')+'€'+Math.abs(p*v/100).toFixed(1)+'/t)'}
+function sg(k){return k===0?-1:k===A.opts.length-1?1:0}
+const spct=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1)+'%';
 function outText(x){return A.outcome==='return'?`the price ${x.out<0?'fell':'rose'} ${Math.abs(x.out).toFixed(1)}%`:`volatility was ${x.out.toFixed(0)}% a year`}
 function outShort(x){return A.outcome==='return'?(x.out<0?'−':'+')+Math.abs(x.out).toFixed(1)+'%':'vol. '+x.out.toFixed(0)+'%'}
 function near(t){const P=ASK.prices[A.inst];if(!P._m)P._m=Object.fromEntries(P.t.map((d,k)=>[d,P.y[k]]));let d=new Date(t);
@@ -761,15 +827,16 @@ function askPick(){const dk=document.getElementById('qd').value,Q=ASK.questions.
 function askInit(){const qd=document.getElementById('qd');if(!qd)return;const qi=document.getElementById('qi');if(!qi.options.length)return askPick();
  A=ASK.items[qd.value+'|'+qi.value];if(!A)return;
  document.getElementById('choice').innerHTML='<div class="choice">'+A.opts.map((o,k)=>`<div style="border-top-color:${A.cols[k]}"><b>${esc(o)}</b><span>right if the ${esc(A.bands[k])}</span></div>`).join('')+'</div>';
- const sl=document.getElementById('slider');sl.max=A.rows.length-1;sl.value=A.rows.length-1;
+ const sl=document.getElementById('slider');sl.max=A.rows.length-1;let last=A.rows.length-1;if(A.path)while(last>0&&A.rows[last].y2===undefined)last--;sl.value=last;
  askTimeline();askTrust();askAll();askShow()}
 function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmt(t){return new Date(t).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}
 const GN={news:'News',px:'Prices',season:'Time of year'};
 function optBar(x){return '<div class="vs">'+A.opts.map((o,k)=>`<div title="${esc(o)} ${pct(x.p[k])}" style="width:${(x.p[k]*100).toFixed(1)}%;background:${A.cols[k]};color:${A.cols[k]==='#a3a3a3'?INK:'#fff'};opacity:${k===x.a?1:.5}">${esc(o)} ${pct(x.p[k])}</div>`).join('')+'</div>'}
-function hoverOf(r){return `${fmt(r.t)}<br><b>Advice: ${esc(A.opts[r.a])}</b> (${pct(r.p[r.a])}${r.cf?', confident':''})<br>Then ${outText(r)}: `+
- (r.ok?'✓ right':`✗ wrong, ${esc(A.opts[r.y])} was right`)}
+function hoverOf(r){const g=GL[grade(r)];let s=`${fmt(r.t)}<br><b>Advice: ${esc(A.opts[r.a])}</b> (${pct(r.p[r.a])}${r.cf?', confident':''})<br>`;
+ if(r.y2===undefined)return s+`Then ${outText(r)}: `+(r.ok?'✓ right':`✗ wrong, ${esc(A.opts[r.y])} was right`);
+ return s+`After ${A.horizon} ${unitOf()}: ${spct(r.out)} · average over ${winTxt()}: ${spct(r.pm)}<br>${g[0]} ${g[1]} · following it vs waiting: ${spct(r.pay)}`}
 function askTimeline(){const P=ASK.prices[A.inst],R=A.rows,W=A.freq==='W';const c0=new Date(A.cutoff);c0.setDate(c0.getDate()-(W?120:60));
  const xs=[],ys=[];P.t.forEach((d,k)=>{if(new Date(d)>=c0){xs.push(d);ys.push(P.y[k])}});
  const step=(W?7:1)*864e5,iso=ms=>new Date(ms).toISOString().slice(0,10);
@@ -787,9 +854,10 @@ function askTimeline(){const P=ASK.prices[A.inst],R=A.rows,W=A.freq==='W';const 
    hovertemplate:'%{text}<extra></extra>',marker:{size:ms,color:A.cols[k],line:{color:'#fff',width:1}}});
   tr.push({type:'bar',x:I.map(i=>R[i].t),y:I.map(()=>1),base:0,yaxis:'y2',width:step*.9,legendgroup:'o'+k,showlegend:false,customdata:I,
    text:I.map(i=>hoverOf(R[i])),textposition:'none',hovertemplate:'%{text}<extra></extra>',marker:{color:A.cols[k],opacity:I.map(i=>R[i].cf?1:.4)}})});
- [[true,'Right','circle','#2e6b30'],[false,'Wrong','x','#9e2a2b']].forEach(([ok,nm,sy,c])=>{const I=R.map((r,i)=>i).filter(i=>R[i].ok===ok);
+ (A.path?[['R','Right','circle','#2e6b30'],['L','Right later','circle-open','#2e6b30'],['B','Right only briefly','x-open','#9e2a2b'],['W','Wrong','x','#9e2a2b']]:
+  [['R','Right','circle','#2e6b30'],['W','Wrong','x','#9e2a2b']]).forEach(([gk,nm,sy,c])=>{const I=R.map((r,i)=>i).filter(i=>grade(R[i])===gk);if(!I.length)return;
   tr.push({x:I.map(i=>R[i].t),y:I.map(()=>1.55),yaxis:'y2',mode:'markers',name:nm,customdata:I,text:I.map(i=>hoverOf(R[i])),
-   hovertemplate:'%{text}<extra></extra>',marker:{symbol:sy,size:W?7:4,color:c}})});
+   hovertemplate:'%{text}<extra></extra>',marker:{symbol:sy,size:W?7:4,color:c,line:{color:c,width:1.5}}})});
  const el=document.getElementById('asktl');
  Plotly.newPlot(el,tr,{height:400,margin:{l:55,r:10,t:30,b:30},font:FONT,hovermode:'closest',bargap:0,
   legend:{orientation:'h',x:0,y:1.1,font:{size:12}},
@@ -801,24 +869,28 @@ function askTimeline(){const P=ASK.prices[A.inst],R=A.rows,W=A.freq==='W';const 
   document.getElementById('ask').scrollIntoView({behavior:'smooth',block:'start'})});
  const cnt=A.opts.map((o,k)=>[k,R.filter(r=>r.a===k).length]).filter(c=>c[1]);
  document.getElementById('tlhead').innerHTML=`<div class="bottom"><div class="h">Bottom line for ${esc(A.question.toLowerCase())} · ${esc(A.iname)}</div><div>${esc(action())}</div>
-  <div class="small">Over ${R.length} dates after ${fmt(A.cutoff)} it advised `+cnt.map(([k,n])=>`${chip(k)}${esc(A.opts[k])} ${n}×`).join(' · ')+`; right ${pct(A.hit)} of the time.</div></div>`}
+  <div class="small">Over ${R.length} dates after ${fmt(A.cutoff)} it advised `+cnt.map(([k,n])=>`${chip(k)}${esc(A.opts[k])} ${n}×`).join(' · ')+`; right ${pct(A.hit)} at the deadline`+(A.path?`, ${pct(A.path.hit_path)} judged over the following ${winTxt()}. Following every call would have gained ${spct(A.path.pay)} of the price per call on average versus waiting (prices alone: ${spct(A.path.pay_price)})`:'')+`.</div></div>`}
 function askTrust(){const R=A.rows,N=R.length;
- const T=A.opts.map((o,k)=>{const s=R.filter(r=>r.a===k),n=s.length;return{k,o,n,h:n?s.filter(r=>r.ok).length/n:null,f:R.filter(r=>r.y===k).length/N}});
+ const yy=r=>r.y2===undefined?r.y:r.y2;
+ const T=A.opts.map((o,k)=>{const s=R.filter(r=>r.a===k),n=s.length,pv=s.filter(r=>r.pay!==undefined);return{k,o,n,h:n?s.filter(okP).length/n:null,f:R.filter(r=>yy(r)===k).length/N,
+  pay:pv.length?pv.reduce((a,r)=>a+r.pay,0)/pv.length:null}});
  const read=t=>t.n<5?'too few to judge':t.h>=t.f+.1?'clearly better than always doing it':t.h>t.f?'slightly better than always doing it':'no better than always doing it';
  const best=T.filter(t=>t.n>=5&&t.h>=t.f+.1).sort((a,b)=>(b.h-b.f)-(a.h-a.f))[0];
- document.getElementById('trust').innerHTML=`<div class="card"><div class="h">Which of its advice to trust</div><table class="ex trust"><tr class="th"><td>When it said</td><td>times</td><td>it was right</td><td>right anyway*</td><td>reading</td></tr>`+
-  T.map(t=>`<tr><td>${chip(t.k)} ${esc(t.o)}</td><td>${t.n}</td><td>${t.n?`<span class="minibar" style="width:${Math.round(t.h*60)}px"></span> ${pct(t.h)}`:'–'}</td><td>${pct(t.f)}</td><td>${read(t)}</td></tr>`).join('')+
-  `</table><div class="small">* how often that option was the right one over the same dates, i.e. what you would score by always doing it. `+
-  (best?`<b>Most useful: '${esc(best.o)}'</b>, right ${pct(best.h)} of ${best.n} times against ${pct(best.f)} by default.`:'None of its advice beat simply always doing the same thing by a clear margin (10 points).')+` This table counts a few dates per advice and is no proof; the bottom line rests on the formal test against prices alone.</div></div>`}
+ document.getElementById('trust').innerHTML=`<div class="card"><div class="h">Which of its advice to trust</div><table class="ex trust"><tr class="th"><td>When it said</td><td>times</td><td>it was right</td><td>right anyway*</td>${A.path?'<td>gain per call</td>':''}<td>reading</td></tr>`+
+  T.map(t=>`<tr><td>${chip(t.k)} ${esc(t.o)}</td><td>${t.n}</td><td>${t.n?`<span class="minibar" style="width:${Math.round(t.h*60)}px"></span> ${pct(t.h)}`:'–'}</td><td>${pct(t.f)}</td>${A.path?`<td>${t.pay===null?'–':sg(t.k)===0?'0 (waits)':spct(t.pay)}</td>`:''}<td>${read(t)}</td></tr>`).join('')+
+  `</table><div class="small">${A.path?`Judged over the ${winTxt()} after each call (average price), not only at the deadline. `:''}* how often that option was the right one over the same dates, i.e. what you would score by always doing it.${A.path?' Gain per call: average price move over the window in the direction of the advice, versus waiting.':''} `+
+  (best?`<b>Most useful: '${esc(best.o)}'</b>, right ${pct(best.h)} of ${best.n} times against ${pct(best.f)} by default.`:'None of its advice beat simply always doing the same thing by a clear margin (10 points).')+`</div></div>`}
 function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i],u=unitOf();
  const conf=x.cf?'<span class="badge">confident</span>':'<span class="badge low">low confidence</span>';
- const res=x.ok?'<span class="res ok">✓ Right</span>':'<span class="res bad">✗ Wrong</span>';
+ const gk=grade(x),G=GL[gk],res=`<span class="res ${G[2]}">${G[0]} ${G[1]}</span>`,yb=x.y2===undefined?x.y:x.y2;
  document.getElementById('ask').innerHTML=`<div class="two"><div class="card" style="border-top:4px solid ${A.cols[x.a]}"><div class="h">On ${fmt(x.t)} it advised</div>
   <div class="big">${chip(x.a)}<b>${esc(A.opts[x.a])}</b> ${conf}</div><div class="small">It expected the ${esc(A.bands[x.a])}: ${pct(x.p[x.a])} likely; next best '${esc(A.opts[x.ru])}' at ${pct(x.p[x.ru])}.</div>${optBar(x)}
   <div class="small">Seen: ${x.n} new article(s) on ${esc(A.iname)}, plus earlier news and prices. Date ${i+1} of ${A.rows.length}.</div></div>
   <div class="card" style="border-top:4px solid ${A.cols[x.y]}"><div class="h">What happened next</div><div class="big">${res}</div>
-  <div class="small">Over the next ${A.horizon} ${u} ${outText(x)}, so the right call was ${chip(x.y)}<b>${esc(A.opts[x.y])}</b>.</div>
-  <div class="small">${x.ok?'Following the advice would have paid off.':`Following it meant '${esc(A.opts[x.a])}' when '${esc(A.opts[x.y])}' was needed.`}</div></div></div>`;
+  <div class="small">At the deadline (${A.horizon} ${u}) ${outText(x)}${x.y2===undefined?'':`; over the following ${winTxt()} the average price was ${spct(x.pm)} from the day of the advice`}. So the right call was ${chip(yb)}<b>${esc(A.opts[yb])}</b>${x.y2!==undefined&&x.y2!==x.y?` (at the deadline alone: '${esc(A.opts[x.y])}')`:''}.</div>
+  ${A.path&&x.y2===undefined?`<div class="small">The ${winTxt()} after this date have not all passed yet, so it is judged at the deadline only.</div>`:''}<div class="small">${x.pay===undefined?(x.ok?'Following the advice would have paid off.':`Following it meant '${esc(A.opts[x.a])}' when '${esc(A.opts[x.y])}' was needed.`):
+   sg(x.a)===0?`Waiting neither gains nor loses; acting '${esc(A.opts[Math.abs(x.pm)<1e-9?x.a:(x.pm<0?0:A.opts.length-1)])}' would have made ${spct(Math.abs(x.pm))}${money(x,Math.abs(x.pm))}.`:
+   `Following it versus waiting: <b>${spct(x.pay)}</b> of the price${money(x,x.pay)}.`}</div></div></div>`;
  const heads=x.h.length?x.h.map(h=>`<div class="nw"><span class="dir">${h[1]==='bullish'?'▲ price up':h[1]==='bearish'?'▼ price down':'• neutral'}</span> ${esc(h[0])} <span style="color:#8a8a8a">— ${esc(h[2])}</span></div>`).join(''):'<div style="color:#8a8a8a">No new relevant news this period: the advice rests on prices, season and earlier news.</div>';
  document.getElementById('asknews').innerHTML=`<div class="card"><div class="h">News it read that period</div>${heads}</div>`;
  const g=Object.entries(x.g).filter(e=>e[1]>=.005).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${GN[k]} ${pct(v)}`).join(' · ');
@@ -828,22 +900,26 @@ function askShow(){const i=+document.getElementById('slider').value,x=A.rows[i],
  else{wy.style.display='';const mx=Math.max(.1,...R.map(v=>Math.abs(v[2])))*1.45;
   Plotly.react(wy,[{type:'bar',orientation:'h',x:R.map(v=>v[2]),y:R.map(v=>v[0]),marker:{color:R.map(v=>v[2]>0?A.cols[x.a]:A.cols[x.ru])},
    text:R.map(v=>pct(v[3])),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} of the weight<extra></extra>'}],
-   {height:80+28*R.length,margin:{l:160,r:30,t:40,b:10},font:FONT,showlegend:false,
+   {height:70+28*R.length,margin:{l:160,r:30,t:28,b:10},font:FONT,showlegend:false,
     xaxis:{range:[-mx,mx],showticklabels:false,zeroline:true,zerolinecolor:'#8a8a8a',showgrid:false,fixedrange:true},yaxis:{fixedrange:true},
     annotations:[{x:-mx,y:1.13,yref:'paper',text:'← for '+esc(A.opts[x.ru]),showarrow:false,xanchor:'left',font:{color:INK,size:11}},
                  {x:mx,y:1.13,yref:'paper',text:'for '+esc(A.opts[x.a])+' →',showarrow:false,xanchor:'right',font:{color:INK,size:11}}]},CFG);
   document.getElementById('askwhynote').innerHTML=`<p class="small">Each bar is one reason; the number is its share of the total weight.${A.exact?'':' Reasons come from a logistic regression trained on the same data as the chosen model.'}</p>`}
- const P=ASK.prices[A.inst],t1=hEnd(x.t),lo=new Date(x.t);lo.setDate(lo.getDate()-(A.freq==='W'?70:30));const hi=new Date(t1);hi.setDate(hi.getDate()+10);
+ const P=ASK.prices[A.inst],t1=hEnd(x.t),tw=A.path?hEnd(x.t,A.path.window):t1,lo=new Date(x.t);lo.setDate(lo.getDate()-(A.freq==='W'?70:30));const hi=new Date(tw);hi.setDate(hi.getDate()+10);
  const xs=[],ys=[];P.t.forEach((d,k)=>{const dd=new Date(d);if(dd>=lo&&dd<=hi){xs.push(d);ys.push(P.y[k])}});
  const p0=near(x.t),p1=near(t1);
  Plotly.react('askpath',[{x:xs,y:ys,mode:'lines',line:{color:INK,width:1.5},hovertemplate:'%{x|%d %b %Y}: %{y:.2f}<extra></extra>',showlegend:false},
   {x:[x.t,t1],y:[p0,p1],mode:'markers',marker:{size:9,color:[A.cols[x.a],A.cols[x.y]],line:{color:'#fff',width:2}},hoverinfo:'skip',showlegend:false}],
   {height:230,margin:{l:55,r:20,t:34,b:30},font:FONT,yaxis:{gridcolor:'#eee'},xaxis:{showgrid:false},
-   shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1,y0:0,y1:1,fillcolor:A.cols[x.a],opacity:.14,line:{width:0},layer:'below'}],
+   shapes:[{type:'rect',xref:'x',yref:'paper',x0:x.t,x1:t1,y0:0,y1:1,fillcolor:A.cols[x.a],opacity:.2,line:{width:0},layer:'below'},
+    ...(x.pm!==undefined?[{type:'rect',xref:'x',yref:'paper',x0:t1,x1:tw,y0:0,y1:1,fillcolor:A.cols[x.a],opacity:.07,line:{width:0},layer:'below'},
+     {type:'line',xref:'x',yref:'y',x0:x.t,x1:tw,y0:p0*(1+x.pm/100),y1:p0*(1+x.pm/100),line:{color:INK,width:1.2,dash:'dash'}}]:[])],
    annotations:[{x:x.t,y:1.0,yref:'paper',yanchor:'bottom',xanchor:'right',text:'Advice: <b>'+esc(A.opts[x.a])+'</b>',showarrow:false,font:{size:12,color:INK}},
-    {x:t1,y:1.0,yref:'paper',yanchor:'bottom',xanchor:'left',text:outShort(x)+' · '+(x.ok?'✓ right':'✗ wrong'),showarrow:false,font:{size:12,color:x.ok?'#2e6b30':'#9e2a2b'}}]},CFG);
+    x.pm===undefined?{x:t1,y:1.0,yref:'paper',yanchor:'bottom',xanchor:'left',text:outShort(x)+' · '+(x.ok?'✓ right':'✗ wrong'),showarrow:false,font:{size:12,color:x.ok?'#2e6b30':'#9e2a2b'}}:
+     {x:tw,y:p0*(1+x.pm/100),xanchor:'right',yanchor:'bottom',text:`average over ${winTxt()}: ${spct(x.pm)} · ${GL[grade(x)][0]} ${GL[grade(x)][1].toLowerCase()}`,showarrow:false,font:{size:12,color:INK},bgcolor:'rgba(255,255,255,.8)'},
+    {x:t1,y:0,yref:'paper',yanchor:'bottom',xanchor:'right',text:'deadline',showarrow:false,font:{size:11,color:MUTED}}]},CFG);
  const el=document.getElementById('asktl');if(el&&el.data)Plotly.relayout(el,{shapes:[...A._shapes,{type:'line',xref:'x',yref:'paper',x0:x.t,x1:x.t,y0:0,y1:1,line:{color:'#1f4e79',width:1.5,dash:'dot'}}]})}
-function askAll(){const g=1/A.opts.length,B=[['With news',A.hit,'#1f4e79']];
+function askAll(){const g=1/A.opts.length,B=[['With news',A.hit,'#1f4e79']];if(A.path)return askAllPath();
  if(A.hit_conf!==null)B.push([`With news, confident dates only (${A.n_conf})`,A.hit_conf,'#6d93bd']);
  B.push(['Prices & season, no news',A.hit_price,'#b5b5b5'],[`Always '${A.usual}'`,A.hit_major,'#b5b5b5'],['Guessing',g,'#dcdcdc']);const Bv=[...B].reverse();
  Plotly.newPlot('askscore',[{type:'bar',orientation:'h',y:Bv.map(b=>b[0]),x:Bv.map(b=>b[1]),marker:{color:Bv.map(b=>b[2])},text:Bv.map(b=>pct(b[1])),
@@ -852,6 +928,22 @@ function askAll(){const g=1/A.opts.length,B=[['With news',A.hit,'#1f4e79']];
    xaxis:{range:[0,1],tickformat:'.0%',gridcolor:'#eee',fixedrange:true,title:{text:'share of right answers',font:{size:11,color:MUTED}}},yaxis:{fixedrange:true}},CFG);
  document.getElementById('score').innerHTML=`<p class="small">Over ${A.rows.length} dates after the cutoff. 'Confident': dates where the chosen option led the next by at least 20 points. 'Always ${esc(A.usual)}' is the most common right option while learning; it can score well on plain hit rate by ignoring the other options, so the verdict uses balanced accuracy, which weighs every option equally.</p>`;
  document.getElementById('verdict').innerHTML=`<div class="bottom"><div class="h">Bottom line: what to do</div><div class="big">${esc(action())}</div><div class="small">${esc(A.verdict)}</div></div>`}
+
+function askAllPath(){const Q=A.path,g=1/A.opts.length,L=['With news','Prices & season, no news',`Always '${A.usual}'`,'Guessing'];
+ const d1=[A.hit,A.hit_price,A.hit_major,g],d2=[Q.hit_path,Q.hit_path_price,Q.hit_path_usual,g],pay=[Q.pay,Q.pay_price,Q.pay_usual,0];
+ const Lr=[...L].reverse(),rv=a=>[...a].reverse();
+ Plotly.newPlot('askscore',[
+  {type:'bar',orientation:'h',name:'right at the deadline',y:Lr,x:rv(d1),marker:{color:'#b5b5b5'},text:rv(d1).map(pct),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} right at the deadline<extra></extra>'},
+  {type:'bar',orientation:'h',name:`right over the following ${winTxt()}`,y:Lr,x:rv(d2),marker:{color:'#1f4e79'},text:rv(d2).map(pct),textposition:'outside',cliponaxis:false,hovertemplate:'%{y}: %{text} right over the window<extra></extra>'}],
+  {height:260,margin:{l:200,r:40,t:30,b:34},font:FONT,barmode:'group',bargap:.3,legend:{orientation:'h',x:0,y:1.12},
+   xaxis:{range:[0,1],tickformat:'.0%',gridcolor:'#eee',fixedrange:true,title:{text:'share of right answers',font:{size:11,color:MUTED}}},yaxis:{fixedrange:true}},CFG);
+ const pl=['With news','Prices & season, no news',`Always '${A.usual}'`,'Always wait'],mx=Math.max(.5,...pay.map(Math.abs))*1.5;
+ document.getElementById('score').innerHTML=`<div class="chart" id="askpay"></div><p class="small">Over ${A.rows.length} dates after the cutoff. A call is judged two ways: at its deadline (${A.horizon} ${unitOf()}), and over the following ${winTxt()} using the average price, which is what selling or buying evenly over that time would get; a sale before a small rise and a steep fall counts as right, and a call right only for a few days counts as wrong. Gain per call: the average price move over the window in the direction of the advice ('sell' gains when prices fall, 'buy' or 'store' when they rise, 'wait' is zero). `+
+  (isNaN(Q.pay_p)||Q.pay_p===null?'':`With news versus prices alone: ${spct(Q.pay-Q.pay_price)} per call; chance of a gap this large without a real difference p = ${Q.pay_p.toFixed(2)}${Q.pay_p<.05?' (clear)':' (not clear)'}.`)+`</p>`;
+ Plotly.newPlot('askpay',[{type:'bar',orientation:'h',y:[...pl].reverse(),x:rv(pay),marker:{color:rv(pay.map((v,i)=>i===0?'#1f4e79':'#b5b5b5'))},text:rv(pay).map(v=>spct(v)),textposition:'outside',cliponaxis:false,
+  hovertemplate:'%{y}: %{text} of the price per call<extra></extra>'}],{height:200,margin:{l:200,r:50,t:10,b:34},font:FONT,showlegend:false,bargap:.4,
+  xaxis:{range:[-mx,mx],gridcolor:'#eee',zerolinecolor:INK,fixedrange:true,ticksuffix:'%',title:{text:'average gain per call versus waiting (% of the price)',font:{size:11,color:MUTED}}},yaxis:{fixedrange:true}},CFG);
+ document.getElementById('verdict').innerHTML=`<div class="bottom"><div class="h">Bottom line: what to do</div><div class="big">${esc(action())}</div><div class="small">${esc(A.verdict)} Judged over the following ${winTxt()}, it was right ${pct(Q.hit_path)} of the time (prices alone ${pct(Q.hit_path_price)}) and gained ${spct(Q.pay)} per call (prices alone ${spct(Q.pay_price)}).</div></div>`}
 const nav=document.getElementById('nav');STEPS.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+' '+s[0];b.onclick=()=>go(i);nav.appendChild(b)});
 document.querySelectorAll('.tabs').forEach(t=>{const b=t.querySelector('.tab');if(b)b.click()});
 const h=parseInt((location.hash||'').replace('#s',''));go(isNaN(h)?0:h-1);
