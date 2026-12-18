@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 import requests
+import urllib3
 
 from . import store
 from .backfill import _id
@@ -32,6 +33,7 @@ from .config import USER_AGENT, fold
 WINDOW = ("2022-02-01", "2026-12-17")   # paper: February 2022 to December 2026
 SITE_DELAY = 2.0           # seconds between requests to one site
 MAX_CHILD_SITEMAPS = 2500  # per site, after date filtering
+REQUEST_DEADLINE = 120     # hard cap (s) on one response
 
 # site: (language, sourcecountry, channel, title filter). WordPress search also matches the body,
 # so a hit is kept only when its title or slug carries a grain term (on farming sites too).
@@ -145,11 +147,23 @@ class _Site:
         self.n += 1
         for attempt in range(3):
             try:
-                r = _S.get(url, timeout=(15, 45), **kw)
-            except requests.RequestException:
+                # timeout is per socket read; a trickling server could hold a call for hours, so the
+                # body is read under a hard overall deadline (same fix as GDELT discovery)
+                r = _S.get(url, timeout=(15, 45), stream=True, **kw)
+                body, t0 = bytearray(), time.time()
+                for chunk in r.iter_content(65536):
+                    body += chunk
+                    if time.time() - t0 > REQUEST_DEADLINE:
+                        r.close()
+                        raise requests.Timeout("overall deadline exceeded")
+                r._content = bytes(body)
+            except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
+                _log(f"{self.host}: {type(e).__name__} on {url[:90]}, retry {attempt + 1}/3")
                 time.sleep(10 * (attempt + 1))
                 continue
             if r.status_code == 429 or r.status_code >= 500:
+                if r.status_code >= 500:
+                    _log(f"{self.host}: HTTP {r.status_code}, waiting before retry {attempt + 1}/3")
                 # the site asks us to slow down: wait, and keep a doubled gap for the rest of the run
                 if r.status_code == 429:
                     self.delay = min(self.delay * 2, 30.0)
@@ -271,6 +285,8 @@ def wp_links(site: _Site, language: str, title_filter: bool) -> list[dict]:
                         continue
                     links.append({"url": x.get("link", ""), "title": t, "date": (x.get("date") or "")[:10]})
                 page += 1
+                if page % 10 == 0:
+                    _log(f"{site.host}: wp '{term}' {y} page {page}/{pages}")
         _log(f"{site.host}: wp '{term}' done, {len(links)} links so far")
     return links
 
