@@ -1,13 +1,13 @@
 {
- "updated": "2026-12-18T14:11+02:00",
+ "updated": "2026-12-18T14:26+02:00",
  "status": "running",
- "overall": 20.2,
+ "overall": 21.3,
  "eta": null,
  "phases": [
   {
    "name": "Finding news (GDELT, 2022-2026)",
-   "pct": 10.2,
-   "detail": "69 of ~676 time slices"
+   "pct": 11.6,
+   "detail": "69 of ~593 time slices"
   },
   {
    "name": "Reading full text",
