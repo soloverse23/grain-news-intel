@@ -256,11 +256,25 @@ def sitemap_links(site: _Site) -> list[dict]:
 
 
 # ------------------------------------------------------------------ WordPress REST API
-def wp_links(site: _Site, language: str, title_filter: bool) -> list[dict]:
+def _terms_done(host: str) -> set:
+    if not store.exists("site_terms"):
+        return set()
+    return set(store.query("SELECT term FROM site_terms WHERE site = ?", [host])["term"])
+
+
+def wp_links(site: _Site, language: str, title_filter: bool, on_term=None) -> list[dict]:
+    """WordPress search, one request series per (term, year). Finished terms are recorded in
+    `site_terms` (and their links saved through `on_term`), so a restart skips them."""
     api = site.base + "/wp-json/wp/v2/posts"
-    links = []
-    for term in WP_TERMS[language]:
-        for y in range(int(WINDOW[0][:4]), int(WINDOW[1][:4]) + 1):
+    links, terms = [], WP_TERMS[language]
+    years = list(range(int(WINDOW[0][:4]), int(WINDOW[1][:4]) + 1))
+    done = _terms_done(site.host)
+    for ti, term in enumerate(terms, 1):
+        if term in done:
+            _log(f"{site.host}: wp '{term}' done (earlier run) [{ti}/{len(terms)}]")
+            continue
+        tl = []
+        for yi, y in enumerate(years, 1):
             page, pages = 1, 1
             while page <= pages:
                 r = site.get(api, params={"search": term, "after": f"{y}-01-01T00:00:00",
@@ -283,11 +297,17 @@ def wp_links(site: _Site, language: str, title_filter: bool) -> list[dict]:
                         continue
                     if needs_region(site.host) and not is_region(txt):
                         continue
-                    links.append({"url": x.get("link", ""), "title": t, "date": (x.get("date") or "")[:10]})
+                    tl.append({"url": x.get("link", ""), "title": t, "date": (x.get("date") or "")[:10]})
                 page += 1
-                if page % 10 == 0:
-                    _log(f"{site.host}: wp '{term}' {y} page {page}/{pages}")
-        _log(f"{site.host}: wp '{term}' done, {len(links)} links so far")
+            _log(f"{site.host}: wp '{term}' year {y} done ({yi}/{len(years)}) "
+                 f"[term {ti}/{len(terms)}], {len(tl)} links in term")
+        links += tl
+        if on_term:
+            on_term(term, tl)
+        with _lock:
+            store.write(pd.DataFrame([{"site": site.host, "term": term, "links": len(tl)}]), "site_terms",
+                        if_exists="append")
+        _log(f"{site.host}: wp '{term}' done, {len(links)} links so far [{ti}/{len(terms)}]")
     return links
 
 
@@ -326,9 +346,17 @@ def run_site(host: str) -> dict:
         _log(f"{host}: robots.txt blocks AI crawlers, skipped")
         res = {"site": host, "skipped": "ai_blocked", "links": 0, "new": 0}
     else:
-        links = wp_links(site, language, tf) if channel == "wp" else sitemap_links(site)
-        res = {"site": host, "channel": channel, "links": len(links),
-               "new": _save(host, channel, language, country, links), "requests": site.n}
+        if channel == "wp":   # links are saved term by term, so a restart loses nothing
+            saved = [0]
+
+            def on_term(term, tl):
+                saved[0] += _save(host, channel, language, country, tl)
+            links = wp_links(site, language, tf, on_term)
+            res = {"site": host, "channel": channel, "links": len(links), "new": saved[0], "requests": site.n}
+        else:
+            links = sitemap_links(site)
+            res = {"site": host, "channel": channel, "links": len(links),
+                   "new": _save(host, channel, language, country, links), "requests": site.n}
     with _lock:
         row = pd.DataFrame([{"site": host, "channel": channel, "links": res.get("links", 0),
                              "new": res.get("new", 0), "done": True,
