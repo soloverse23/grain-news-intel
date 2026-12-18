@@ -29,7 +29,7 @@ from . import store
 from .backfill import _id
 from .config import USER_AGENT, fold
 
-WINDOW = ("2022-01-01", "2026-12-17")
+WINDOW = ("2022-02-01", "2026-12-17")   # paper: February 2022 to December 2026
 SITE_DELAY = 2.0           # seconds between requests to one site
 MAX_CHILD_SITEMAPS = 2500  # per site, after date filtering
 
