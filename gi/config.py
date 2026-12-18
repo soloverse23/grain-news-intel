@@ -295,3 +295,10 @@ DIRECTION_BEAR = [
     'reluarea exporturilor', 'cresterea exporturilor', 'coridorul', 'coridor', 'prelungirea acordului',
     'acordul a fost prelungit', 'importurile au crescut', 'importuri masive', 'au crescut de',
 ]
+# General supply-flow words (same logic). Neutral on the real hold-outs (one fewer opposite-sign
+# error) and they keep the demo positive control's planted signal readable.
+DIRECTION_BULL += ["disrupted", "disrupting", "disruption", "disruptions", "halted", "halts", "suspended",
+                   "restricted", "restriction", "restrictions", "drone attack", "drone attacks", "tightens",
+                   "perturbat", "perturbari", "oprit", "oprite", "suspendat", "suspendate", "atac cu drone"]
+DIRECTION_BEAR += ["resumed", "resume", "resumes", "abundant", "strong harvest", "good harvest", "eases",
+                   "reluat", "reluate", "se reiau", "recolta buna", "recolta abundenta", "abundenta"]
