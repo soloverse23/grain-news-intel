@@ -218,15 +218,55 @@ def lexicon_relevance(text: str) -> dict:
             "reason": f"Romania terms={ro}, regional terms={reg}, grain terms={gr}"}
 
 
+# What a GDELT query guarantees about the article body (it searches the full text):
+# (Romania term, regional term, grain term)
+QUERY_CONTEXT = {"romania_grain": (1, 0, 1), "romanian_sources": (2, 0, 1), "reuters": (0.5, 0.5, 1),
+                 "black_sea_routes": (0, 1, 1)}
+BODY_WEIGHT = 0.6     # a body term known only from the query counts this much of a headline term
+
+
+def headline_relevance(title: str, queries) -> dict:
+    """Relevance of a headline-only article (link-level GDELT item). The matched queries tell
+    what the body contains; the headline must itself be on topic (grain, region or an
+    agri-market word), otherwise the body mention is taken as passing."""
+    from .config import LEX_AGRI_MARKET, LEX_OFFTOPIC
+    t = fold(title or "")
+    if count_terms(t, LEX_OFFTOPIC):
+        return {"label": "not_relevant", "confidence": 0.0, "link_type": "none",
+                "reason": "headline is food / lifestyle, not market news"}
+    ro, reg, gr = _count(t, LEX_ROMANIA), _count(t, LEX_REGION), _count(t, LEX_GRAIN)
+    agri = count_terms(t, LEX_AGRI_MARKET)
+    ctx = np.max([QUERY_CONTEXT.get(q, (0, 0, 0)) for q in (queries or [])] or [(0, 0, 0)], axis=0)
+    if gr + agri == 0 and reg == 0:
+        return {"label": "not_relevant", "confidence": 0.0, "link_type": "none",
+                "reason": "headline has no grain, agri-market or regional term (body match only)"}
+    ro_e, reg_e = ro + BODY_WEIGHT * ctx[0], reg + BODY_WEIGHT * ctx[1]
+    gr_e = gr + BODY_WEIGHT * ctx[2] + 0.7 * min(agri, 2)
+    score = (1 - np.exp(-(ro_e * 1.0 + reg_e * 0.6) / 2)) * (1 - np.exp(-gr_e / 2))
+    label = "relevant" if score >= 0.22 else ("ambiguous" if score >= 0.12 else "not_relevant")
+    if gr + agri == 0 and label == "relevant":      # regional headline without a market word
+        label = "ambiguous"
+    link = "direct_romania" if (ro or ctx[0] >= 1) else ("black_sea_regional" if (reg or ctx[1]) else "none")
+    return {"label": label, "confidence": round(float(score), 3), "link_type": link,
+            "reason": f"headline: Romania={ro}, region={reg}, grain={gr}, agri-market={agri}; "
+                      f"query context {','.join(sorted(queries or []))}"}
+
+
 def _rel_user(t: str) -> str:
     return f"Article:\n{t[:12000]}"
 
 
 def candidates() -> pd.DataFrame:
     """Canonical articles that pass the T0 lexicon prefilter."""
-    d = store.query("SELECT c.id, c.text FROM clean c JOIN dedup d ON c.id = d.id WHERE d.is_canonical")
+    d = store.query("SELECT c.id, c.text, c.title, c.url, c.channel FROM clean c JOIN dedup d ON c.id = d.id "
+                    "WHERE d.is_canonical")
     d = d.drop_duplicates("id").reset_index(drop=True)
-    lx = [lexicon_relevance(t) for t in d["text"]]
+    qmap = {}
+    if (d["channel"] == "gdelt_meta").any() and store.exists("frontier"):
+        f = store.query("SELECT url, query FROM frontier")
+        qmap = f.groupby("url")["query"].agg(lambda x: sorted(set(x))).to_dict()
+    lx = [headline_relevance(ti, qmap.get(u, [])) if ch == "gdelt_meta" else lexicon_relevance(t)
+          for t, ti, u, ch in zip(d["text"], d["title"], d["url"], d["channel"])]
     d["lex_score"] = [x["confidence"] for x in lx]
     d["lex"] = lx
     return d

@@ -117,10 +117,21 @@ LEX_ROMANIA = ["romania", "romanian", "constanta", "constanța", "danube", "gala
                "romaniei", "romanesc", "romanesti", "romani", "bucuresti", "dunare", "dunarea"]
 LEX_REGION = ["black sea", "ukraine", "ukrainian", "odesa", "odessa", "izmail",
               "reni", "bulgaria", "moldova", "grain corridor", "grain initiative"]
+# Agri-market words: on their own they do not make a headline about grain, but in a headline
+# whose article body is known to mention grain (GDELT query match) they mark it as on topic.
+LEX_AGRI_MARKET = ["export", "import", "price", "prices", "farm", "farmer", "farmers", "agricultur", "drought",
+                   "frost", "flood", "fertiliser", "fertilizer", "food", "port", "shipment", "shipping", "tariff",
+                   "export ban", "quota", "subsid", "yield", "sowing", "planting", "silo", "storage", "trader", "commodit",
+                   "exportur", "importur", "pret", "preturi", "agricol", "agricultura", "seceta", "cultur", "culturi",
+                   "ingrasamint", "alimentar", "portul", "subventi", "productie", "semanat", "siloz", "comert"]
+# Lifestyle / food pages that mention a grain word but are not market news (headline rule only)
+LEX_OFFTOPIC = ["recipe", "recipes", "reteta", "retete", "delicios", "cum se pregateste", "fiert", "copt", "sirop",
+                "syrup", "bebelus", "nutritional", "nutritionale", "beneficiile", "portret", "restaurant",
+                "salata", "prajitura", "biscuit", "bar de cereale", "horoscop"]
 LEX_GRAIN = ["wheat", "corn", "maize", "barley", "rapeseed", "sunflower", "grain",
              "cereal", "oilseed", "harvest", "crop", "sunoil", "sunflower oil",
              "grau", "graul", "porumb", "orz", "rapita", "floarea-soarelui", "floarea soarelui",
-             "cereale", "recolta", "oleaginoase", "agricultor", "fermier"]
+             "cereale", "grane", "recolta", "oleaginoase", "agricultor", "fermier"]
 
 COMMODITY_TERMS = {
     "wheat": ["wheat", "grau", "graul"], "corn": ["corn", "maize", "porumb"], "barley": ["barley", "orz"],

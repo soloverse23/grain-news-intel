@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -111,20 +112,26 @@ def _ts(d: datetime) -> str:
 
 
 def daily_volume(query: str, start: str, end: str) -> pd.Series:
-    """Articles per day matching `query` (GDELT volume timeline), one request per year."""
-    out = []
+    """Articles per day matching `query` (GDELT volume timeline), one request per year.
+    Days of a year whose request failed are NaN (unknown), not zero."""
+    out, failed = [], []
     s0, e0 = pd.Timestamp(start), pd.Timestamp(end) + pd.Timedelta(days=1)
     for y in range(s0.year, e0.year + 1):
         a, b = max(s0, pd.Timestamp(f"{y}-01-01")), min(e0, pd.Timestamp(f"{y + 1}-01-01"))
         if a >= b:
             continue
         j = _gdelt({"query": query, "mode": "timelinevolraw", "timelinesmooth": 0,
-                    "startdatetime": _ts(a), "enddatetime": _ts(b)}) or {}
+                    "startdatetime": _ts(a), "enddatetime": _ts(b)})
+        if j is None:
+            failed.append((a, b))
+            continue
         for x in (j.get("timeline") or [{}])[0].get("data", []):
             out.append((pd.Timestamp(x["date"][:8]), x["value"]))
-    if not out:
-        return pd.Series(dtype=float)
-    return pd.DataFrame(out, columns=["d", "n"]).groupby("d")["n"].sum()
+    s = pd.DataFrame(out, columns=["d", "n"]).groupby("d")["n"].sum() if out else pd.Series(dtype=float)
+    for a, b in failed:
+        days = pd.date_range(a, b - pd.Timedelta(days=1), freq="D")
+        s = pd.concat([s, pd.Series(np.nan, index=days)])
+    return s.sort_index()
 
 
 def tone_timeline(query: str, start: str, end: str) -> pd.Series:
@@ -190,14 +197,19 @@ def plan(start: str, end: str, queries: dict | None = None) -> pd.DataFrame:
 
 
 def _plan_run(name: str, q: str, first: pd.Timestamp, last: pd.Timestamp) -> list:
+    """Slices of <= SLICE_TARGET expected articles over consecutive days. Days whose volume is
+    unknown (failed request) are left unplanned, so the next plan() call retries them."""
+    days = pd.date_range(first.date().isoformat(), last.date().isoformat(), freq="D")
+    vol = daily_volume(q, str(days[0].date()), str(days[-1].date()))
+    vol = vol[~vol.index.duplicated()].reindex(days)
+    known = vol.notna()
+    # GDELT omits days without articles: inside a successful year a missing day means 0
+    vol = vol.where(~(vol.isna() & _year_ok(vol)), 0.0)
+    known = vol.notna()
     rows = []
-    if True:
-        start, end = first.date().isoformat(), last.date().isoformat()
-        vol = daily_volume(q, start, end)
-        days = pd.date_range(start, end, freq="D")
-        vol = vol.reindex(days, fill_value=0)
+    for _, run in vol[known].groupby((~known).cumsum()[known]):
         acc, s = 0, None
-        for d, n in vol.items():
+        for d, n in run.items():
             if s is not None and acc + n > SLICE_TARGET:
                 rows.append((name, s, d, acc))
                 s, acc = None, 0
@@ -209,8 +221,34 @@ def _plan_run(name: str, q: str, first: pd.Timestamp, last: pd.Timestamp) -> lis
                     rows.append((name, d + pd.Timedelta(hours=h), d + pd.Timedelta(hours=h + 6), n / 4))
                 s, acc = None, 0
         if s is not None:
-            rows.append((name, s, days[-1] + pd.Timedelta(days=1), acc))
+            rows.append((name, s, run.index[-1] + pd.Timedelta(days=1), acc))
     return rows
+
+
+def _year_ok(vol: pd.Series) -> pd.Series:
+    """True for days in a calendar year for which the volume request returned data."""
+    ok_years = set(vol.dropna().index.year)
+    return pd.Series(vol.index.year.isin(ok_years), index=vol.index)
+
+
+def replan_suspicious(max_days: int = 45) -> pd.DataFrame:
+    """Repair slices planned from a failed volume request: pending slices that span more than
+    `max_days` while expecting fewer than SLICE_TARGET articles are removed and their days
+    planned again with a fresh volume timeline. Run when no discovery job is running."""
+    sl = store.read("crawl_slices")
+    if sl.empty:
+        return sl
+    span = (pd.to_datetime(sl["end"]) - pd.to_datetime(sl["start"])).dt.days
+    bad = sl[(~sl["done"].astype(bool)) & (span > max_days) & (sl["expected"] < SLICE_TARGET)]
+    if bad.empty:
+        return bad
+    with store.session():
+        store.con().execute("DELETE FROM crawl_slices WHERE id IN (SELECT unnest(?))", [bad["id"].tolist()])
+    for q in bad["query"].unique():
+        b = bad[bad["query"] == q]
+        plan(str(pd.to_datetime(b["start"]).min().date()),
+             str((pd.to_datetime(b["end"]).max() - pd.Timedelta(days=1)).date()), {q: QUERIES[q]})
+    return bad
 
 
 def _artlist(query: str, a: pd.Timestamp, b: pd.Timestamp) -> list[dict] | None:
