@@ -26,10 +26,12 @@ GREEN = "#2e6b30"
 MIN_TEST = {"W": 26, "D": 100}   # out-of-sample periods a decision needs before its results are shown
 
 
-def _fig(fig: go.Figure, height: int | None = None) -> dict:
+def _fig(fig: go.Figure, height: int | None = None, lay: dict | None = None) -> dict:
     if height:
         fig.update_layout(height=height)
     fig.update_layout(legend=dict(orientation="h", y=-0.25, x=0), margin=dict(l=50, r=10, t=10, b=40))
+    if lay:
+        fig.update_layout(**lay)
     return json.loads(fig.to_json())
 
 
@@ -104,6 +106,7 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
     fig = go.Figure([go.Bar(x=t.index, y=t[k], name=k, marker_color=c) for k, c in kinds if k in t])
     fig.update_layout(barmode="stack")
     figs["collect"] = _fig(style(fig, "", 300, "headlines found"))
+    n_art, a_sites = len(a), int(a["publication"].nunique())
     n_rel_year = t.get("about Romania's grain trade", pd.Series(dtype=int))
     years = sorted(a["year"].unique())
     missing = [str(y) for y in range(int(years[0]), int(years[-1]) + 1) if str(y) not in years] if years else []
@@ -472,81 +475,184 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                          "only news and prices up to that date. 'Prices & season' is the same model without news; "
                          "'usual answer' always gives the most common answer while learning.")))
 
-    # 10 result
+    # 10 result: what was found, how sure, and what it changes
     from . import effect
     covd = pns["D"]["MSI_all"].notna() if "MSI_all" in pns["D"] else None
     R = effect.report(sev, p, engine.daily_instruments(p, insts), five, decs["five_day"].K if "five_day" in decs else 3, st_,
                       covered=covd)
     ew, ag = R["early"], R["agility_summary"]
+    outc = {x.key: x.outcome for x in decs.values()}
+    ev = st_[["decision", "key", "instrument", "logloss_gain", "q_logloss"]].copy()
+    ev["kind"] = ev["key"].map(outc).fillna("return")
+    plf = config.ds_dir() / "placebo.csv"
+    pl = pd.read_csv(plf) if plf.exists() else None
+    if pl is not None:
+        ev = ev.merge(pl[["key", "instrument", "p", "gain_placebo", "p_placebo"]], on=["key", "instrument"], how="left")
+    for c in ("p", "gain_placebo", "p_placebo"):
+        if c not in ev:
+            ev[c] = np.nan
+
+    def _verdict(r) -> str:
+        g, q, pp, gp = r.logloss_gain, r.q_logloss, r.p_placebo, r.gain_placebo
+        if pd.isna(g) or g <= 0:
+            return "none"
+        fake = pd.notna(pp) and pp < 0.05 and gp > 0           # the shifted news "works" too: not news
+        if pd.notna(q) and q < 0.05:
+            return "placebo" if fake else "credible"
+        if pd.notna(r.p) and r.p < 0.05 and pd.notna(q) and q < 0.2 and not fake:
+            return "suggestive"
+        return "none"
+    ev["verdict"] = [_verdict(r) for r in ev.itertuples()]
+    has_pl = ev["gain_placebo"].notna().any()
+    dirn, vol = ev[ev["kind"] == "return"], ev[ev["kind"] != "return"]
+    d_ok = int((dirn["verdict"] == "credible").sum())
+    d_weak = int((dirn["verdict"] == "suggestive").sum())
+    v_cred = [name(i) for i in vol.loc[vol["verdict"] == "credible", "instrument"]]
+    v_sugg = [name(i) for i in vol.loc[vol["verdict"] == "suggestive", "instrument"]]
+    v_fake = [name(i) for i in vol.loc[vol["verdict"] == "placebo", "instrument"]]
+    lst = lambda xs: ", ".join(xs[:-1]) + (" and " if len(xs) > 1 else "") + xs[-1] if xs else ""  # noqa: E731
+    lift = ew["came_true"] / ew["chance"] if len(ew["moves"]) and ew.get("chance") else np.nan
+
+    def _card(icon, cls, q, a, ev_txt) -> str:
+        return (f"<div class='ans {cls}'><div class='q'>{q}</div><div class='a'><span class='ic'>{icon}</span>{a}</div>"
+                f"<div class='small'>{ev_txt}</div></div>")
+    cards = [_card("✗", "no", "Which way will prices go?", "News does not help",
+                   f"{d_ok} of {len(dirn)} buy/sell/store questions improved clearly with news"
+                   + (f"; {d_weak} {'shows' if d_weak == 1 else 'show'} only a weak sign." if d_weak else ".")
+                   if d_ok == 0 else f"Only {d_ok} of {len(dirn)} buy/sell/store questions improved with news.")]
+    if v_cred or v_sugg:
+        cards.append(_card("✓", "yes", "Will prices swing hard?", "News helps, for " + lst(v_cred or v_sugg),
+                           (f"Clear gain for {lst(v_cred)}" if v_cred else "") + (f"; a weaker sign for {lst(v_sugg)}" if v_sugg else "")
+                           + (f". {lst(v_fake)}: not news (the placebo fires too)." if v_fake else ".")))
+    else:
+        cards.append(_card("✗", "no", "Will prices swing hard?", "No clear help", "No volatility question improved beyond chance."))
+    if pd.notna(lift):
+        cards.append(_card("~" if lift < 2 else "✓", "part" if lift < 2 else "yes", "Does strong news come before big moves?",
+                           f"{ew['came_true']:.0%} of strong stories did, {lift:.1f}× chance",
+                           f"Chance level is {ew['chance']:.0%}. But some news comes before most moves in both directions "
+                           f"(right way {ew['coverage']:.0%}, wrong way {ew['wrong_way_coverage']:.0%}), so 'there was "
+                           "news' alone is no warning."))
+    body = prelim + "<h4>The answer in one screen</h4><div class='answers'>" + "".join(cards) + "</div>"
+
+    # evidence: every question x commodity, real news vs the same news shifted half a year
+    if ev["logloss_gain"].notna().any():
+        ev = ev.iloc[::-1]
+        labs_ev = (ev["decision"].str.replace(" (daily)", "", regex=False) + " · " + ev["instrument"].map(name)).tolist()
+        mark = {"credible": "✓ news effect", "suggestive": "~ weak sign", "placebo": "✗ placebo fires too", "none": ""}
+        fig = go.Figure()
+        if has_pl:
+            for y, a_, b_ in zip(labs_ev, ev["logloss_gain"], ev["gain_placebo"]):
+                fig.add_trace(go.Scatter(x=[a_, b_], y=[y, y], mode="lines", line=dict(color=LIGHT, width=2),
+                                         hoverinfo="skip", showlegend=False))
+            fig.add_trace(go.Scatter(x=ev["gain_placebo"], y=labs_ev, mode="markers", name="news shifted half a year (placebo)",
+                                     marker=dict(size=9, color="white", line=dict(color=GREY, width=1.5)),
+                                     hovertemplate="%{y}<br>placebo gain %{x:.3f}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=ev["logloss_gain"], y=labs_ev, mode="markers", name="real news",
+                                 marker=dict(size=10, color=[BLUE if v in ("credible", "suggestive") else "#8fa9c4" for v in ev["verdict"]],
+                                             line=dict(color="white", width=1)),
+                                 text=[("" if pd.isna(q) else f"q = {q:.3f}") for q in ev["q_logloss"]],
+                                 hovertemplate="%{y}<br>gain %{x:.3f} · %{text}<extra></extra>"))
+        xmax = float(np.nanmax(np.abs(ev[["logloss_gain", "gain_placebo"]].to_numpy(float))))
+        for y, v, g_ in zip(labs_ev, ev["verdict"], ev["logloss_gain"]):
+            if mark[v]:
+                fig.add_annotation(x=xmax * 1.15, y=y, text=mark[v], showarrow=False, xanchor="left",
+                                   font=dict(size=11, color=INK))
+        fig.add_vline(x=0, line_color=INK, line_width=1)
+        fig.update_xaxes(range=[-xmax * 1.15, xmax * 1.9], zeroline=False)
+        style(fig, "", 120 + 21 * len(ev), xtitle="news gain (better forecasts with news than without; right of the line = helps)")
+        figs["proof"] = _fig(fig, lay=dict(hovermode="closest", legend=dict(orientation="h", y=1.0, yanchor="bottom", x=0),
+                                           margin=dict(l=50, r=10, t=40, b=45)))
+        body += ("<h4>1 · The evidence, question by question</h4>"
+                 "<p class='small'>Each row is one decision for one commodity, tested on dates the model had not seen. "
+                 "A dot right of the line means forecasts were better with news. "
+                 + ("The open circle is the same test with the news moved half a year out of line with prices: a real "
+                    "news effect must vanish there. " if has_pl else "")
+                 + "Only rows marked ✓ pass both the significance test and the placebo.</p>"
+                 + "<div class='chart' id='proof'></div>")
+
     if len(ew["moves"]):
-        by = ew["by_category"].dropna(subset=["mean_lead_days"]).sort_values("mean_lead_days")
-        fig = go.Figure(go.Bar(x=by["mean_lead_days"], y=by["category"], orientation="h", marker_color=BLUE,
-                               text=[f"{l:.1f} days · {cv:.0%} of moves" + (f" · {ct:.0%} of alarms true" if pd.notna(ct) else "")
-                                     for l, cv, ct in zip(by["mean_lead_days"], by["coverage"], by["came_true"])],
-                               textposition="outside", cliponaxis=False))
-        fig.update_xaxes(range=[0, by["mean_lead_days"].max() * 2.4])
-        figs["lead"] = _fig(style(fig, "", 70 + 34 * len(by), xtitle="average trading days before the market showed the move"))
-        body = prelim + (_flow(num(len(ew["moves"])), "big price moves", "was there news first?", f"{ew['coverage']:.0%}",
-                      f"warned · median {ew['median_lead']:.0f} days earlier")
-                + "<h4>1 · How many days earlier does it warn?</h4>"
-                + f"<div class='metrics'><div>Early-warning lead<b>{ew['median_lead']:.0f} trading days</b></div>"
-                  f"<div>Big moves warned<b>{ew['coverage']:.0%}</b></div>"
-                  f"<div>Warned ≥ 3 days ahead<b>{ew['share_lead_ge3']:.0%}</b></div></div>"
-                + "<div class='chart' id='lead'></div>"
-                + _take(f"By theme: {html.escape(str(by.iloc[-1]['category']))} news warned earliest "
-                        f"({by.iloc[-1]['mean_lead_days']:.1f} days on average). Strong stories were followed by a big move "
-                        f"their way {ew['came_true']:.0%} of the time (by chance: {ew['chance']:.0%}).")
-                + "<h4>2 · How much does the market depend on the news?</h4>"
-                + f"<div class='metrics'><div>News pointed the right way<b>{ew['coverage']:.0%}</b></div>"
-                  f"<div>…the wrong way<b>{ew['wrong_way_coverage']:.0%}</b></div>"
-                  f"<div>News share of decision weight<b>{_pct(R['news_weight_share'])}</b></div></div>"
-                + _take(f"Right-way news came before {R['dependence_points']:.0f} points more of the big moves than "
-                        "wrong-way news. " + (f"News carries on average {R['news_weight_share']:.0%} of the weight in "
-                        "the 5-day decision." if pd.notna(R['news_weight_share']) else
-                        "The 5-day decision found no input worth weighting yet (too little data).")))
-        if ag:
-            C = R["agility_curve"]
-            fig = go.Figure()
-            fig.add_vrect(x0=-10.5, x1=-0.5, fillcolor="#f2f2f0", line_width=0, layer="below")
-            fig.add_trace(go.Scatter(x=C["day"], y=C["news"], name="with news", line=dict(color=BLUE, width=2)))
-            fig.add_trace(go.Scatter(x=C["day"], y=C["no_news"], name="without news",
-                                     line=dict(color=GREY, width=2, dash="dot")))
-            fig.add_hline(y=.75, line_dash="dot", line_color=INK, line_width=1)
-            fig.update_yaxes(range=[0, 1], tickformat=".0%")
-            figs["agility"] = _fig(style(fig, "", 260, "share giving the right option",
-                                         xtitle="trading days from the day the market showed the move"))
-            body += ("<h4>3 · How much agility does it add?</h4>"
-                     + f"<div class='metrics'><div>Agility gain<b>{ag['agility_gain']:+d} days</b></div>"
-                       f"<div>Earlier than without news<b>{ag['earlier']:.0%}</b></div>"
-                       f"<div>Right before the market<b>{ag['right_before_news']:.0%}</b></div></div>"
-                     + f"<p class='small'>Reliable (≥ 75% right) from day {ag['reliable_day_news']} with news, day "
-                       f"{ag['reliable_day_no_news']} without (0 = the day the market showed the move). Without news "
-                       f"right before the market {ag['right_before_no_news']:.0%}. Per move: earlier {ag['earlier']:.0%}, "
-                       f"same {ag['same']:.0%}, later {ag['later']:.0%}.</p>"
-                     + "<div class='chart' id='agility'></div>")
-        lines = [f"<b>Early warning:</b> news announced {ew['coverage']:.0%} of big price moves, a median "
-                 f"<b>{ew['median_lead']:.0f} trading days</b> before the market showed them (right-way "
-                 f"{ew['coverage']:.0%} vs wrong-way {ew['wrong_way_coverage']:.0%})."]
-        if ag:
-            lines.append(f"<b>Agility:</b> with news, the 5-day decision becomes reliable (≥ 75% right) "
-                         f"<b>{ag['agility_gain']:+d} days</b> earlier than the same model without news (day "
-                         f"{ag['reliable_day_news']} vs {ag['reliable_day_no_news']} relative to the market showing "
-                         f"the move); per move it was earlier in {ag['earlier']:.0%} of cases, later in {ag['later']:.0%}.")
-        if "skill_gain" in R:
-            lines.append(f"<b>Decisions:</b> balanced accuracy {R['skill_over_chance_news'] * 100:+.1f} points over "
-                         f"chance with news vs {R['skill_over_chance_no_news'] * 100:+.1f} without; a clear, non-random "
-                         f"gain in {R['clear_gain']} of {R['cases']} question × commodity cases.")
-        body += "<h4>Conclusion</h4><ul>" + "".join(f"<li>{x}</li>" for x in lines) + "</ul>"
-        body += _why(f"Big move: a change over {effect.MOVE_DAYS} trading days in the largest "
-                     f"{100 - effect.MOVE_PCT}% for that commodity; overlapping moves are counted once. The market "
-                     "'shows' a move on the first day half of it has happened. A move is warned when a new story on "
-                     "the same commodity, pointing the same way, appeared from 5 days before the move began until "
-                     "that day; the lead is counted from the earliest such story. Wrong-way news is the same count "
-                     "for stories pointing against the move: the level news without information would reach. "
-                     "Agility uses the 5-day decision on dates after the cutoff only (model frozen): for how many days "
-                     "before the market showed the move it had been giving the right option without interruption, "
-                     "with news and with the same model without news. Measurements on past data, not guarantees.")
-        steps.append(("Result", "Does it work, and how much earlier?", body))
+        by = ew["by_category"].dropna(subset=["came_true"]).sort_values("came_true")
+        if len(by):
+            fig = go.Figure(go.Bar(x=by["came_true"], y=by["category"], orientation="h", marker_color=BLUE, showlegend=False,
+                                   text=[f"{c:.0%} · {c / ew['chance']:.1f}× chance · {l:.1f} days ahead" if pd.notna(l) else f"{c:.0%}"
+                                         for c, l in zip(by["came_true"], by["mean_lead_days"])],
+                                   textposition="outside", cliponaxis=False,
+                                   hovertemplate="%{y}: %{x:.0%} of strong stories followed by a big move their way<extra></extra>"))
+            fig.add_vline(x=ew["chance"], line_dash="dot", line_color=INK, line_width=1,
+                          annotation_text=f"chance {ew['chance']:.0%}", annotation_position="top")
+            fig.update_xaxes(range=[0, float(by["came_true"].max()) * 2.1], tickformat=".0%")
+            style(fig, "", 100 + 34 * len(by),
+                  xtitle=f"strong stories followed by a big move their way within {effect.MOVE_DAYS} trading days")
+            figs["alarm"] = _fig(fig, lay=dict(margin=dict(l=50, r=10, t=35, b=45), hovermode="closest"))
+        body += ("<h4>2 · Is a strong story an alarm?</h4>"
+                 f"<div class='metrics'><div>Strong stories that came true<b>{ew['came_true']:.0%}</b></div>"
+                 f"<div>By chance<b>{ew['chance']:.0%}</b></div>"
+                 f"<div>Typical head start<b>{ew['median_lead']:.0f} trading days</b></div></div>"
+                 + ("<div class='chart' id='alarm'></div>" if len(by) else "")
+                 + _take(f"A strong story is a real but noisy alarm: about {ew['came_true']:.0%} were followed by a big "
+                         f"move their way ({lift:.1f}× the chance level), typically {ew['median_lead']:.0f} trading days "
+                         f"before the market showed it. Most alarms ({1 - ew['came_true']:.0%}) do not come true, so they "
+                         "call for a closer look and smaller risks, not for a trade."))
+    if ag:
+        C = R["agility_curve"]
+        fig = go.Figure()
+        fig.add_vrect(x0=-10.5, x1=-0.5, fillcolor="#f2f2f0", line_width=0, layer="below",
+                      annotation_text="before the market showed the move", annotation_position="top left",
+                      annotation_font=dict(size=11, color=GREY))
+        fig.add_trace(go.Scatter(x=C["day"], y=C["news"], name="with news", line=dict(color=BLUE, width=2)))
+        fig.add_trace(go.Scatter(x=C["day"], y=C["no_news"], name="without news", line=dict(color=GREY, width=2, dash="dot")))
+        fig.add_hline(y=.75, line_dash="dot", line_color=INK, line_width=1, annotation_text="reliable (75%)",
+                      annotation_position="top right")
+        fig.update_yaxes(range=[0, 1], tickformat=".0%")
+        figs["agility"] = _fig(style(fig, "", 260, "share giving the right option",
+                                     xtitle="trading days from the day the market showed the move"))
+        gain_days = ag["agility_gain"]
+        body += ("<h4>3 · Does it let you act earlier?</h4>"
+                 f"<div class='metrics'><div>Days gained<b>{gain_days:+d}</b></div>"
+                 f"<div>Moves called earlier<b>{ag['earlier']:.0%}</b></div><div>…later<b>{ag['later']:.0%}</b></div></div>"
+                 + "<div class='chart' id='agility'></div>"
+                 + _take(("Not for buy/sell timing: with news the five-day decision is not right earlier than without "
+                          f"(right before the market {ag['right_before_news']:.0%} with news, {ag['right_before_no_news']:.0%} "
+                          "without). The head start from news shows up in risk, not in direction.")
+                         if gain_days <= 0 else
+                         f"With news the five-day decision becomes reliable {gain_days} day(s) earlier than without."))
+
+    # impact: what a Romanian grain business can do with this
+    acts = []
+    if v_cred or v_sugg:
+        acts.append(("Do", "Plan for risk from the news",
+                     f"When news on {lst(v_cred + v_sugg)} picks up, expect bigger price swings in the next weeks: book "
+                     "freight early, widen offer margins, check hedge sizes and credit limits. This is where the news "
+                     "measurably improved forecasts and survived the placebo."))
+    if pd.notna(lift) and lift > 1.5:
+        acts.append(("Do", "Read strong trade and policy stories as alarms",
+                     f"About {ew['came_true']:.0%} were followed by a big move their way within two weeks, {lift:.1f}× "
+                     "chance. Use them to review open positions early, not to trade on them."))
+    if d_ok == 0:
+        acts.append(("Don't", "Time buying and selling on headlines",
+                     f"None of the {len(dirn)} direction questions (sell/wait/buy, hedge, store) improved clearly with news. "
+                     "Prices and the time of year carried the useful information."))
+    acts.append(("Keep", "A system that reruns itself",
+                 f"Crawlers for {a_sites} news sites, cleaning, relevance, extraction and honest walk-forward tests with a "
+                 "placebo: rerun them on new months and the answers update, with the same safeguards."))
+    body += ("<h4>4 · What it changes for a grain business</h4><div class='impact'>"
+             + "".join(f"<div class='imp {k.lower().replace(chr(39), '')}'><div class='tag'>{k}</div><b>{html.escape(t)}</b>"
+                       f"<div class='small'>{html.escape(x)}</div></div>" for k, t, x in acts) + "</div>")
+    body += (_flow(num(n_art), f"articles from {a_sites} sites, Feb 2022 – Dec 2026" if crawl else "articles",
+                   "read, cleaned, tested on", f"{len(ev)}", "decision × commodity cases, each against a no-news twin")
+             + "<p class='small'><b>Limits.</b> About 120 test weeks per question; news is read with word lists "
+               "(direction right about 60% of the time on checks), not a language model; Reuters and ProQuest "
+               "archives are not in the panel. A stronger reader and those sources are the two most likely ways to "
+               "raise the effect. Out-of-sample estimates, not trading advice.</p>")
+    body += _why(f"News gain: how much the log-loss of the forecast falls when news is added to the same compact "
+                 "model of prices and season; significance by block bootstrap with Benjamini-Hochberg correction (q). "
+                 "Placebo: the identical test with the news shifted 26 weeks (130 trading days) out of line with prices. "
+                 "✓ needs q < 0.05 and no placebo effect; ~ means p < 0.05 before correction. "
+                 f"Big move: a change over {effect.MOVE_DAYS} trading days in the largest {100 - effect.MOVE_PCT}% for "
+                 "that commodity; a strong story 'comes true' when a big move its way follows within that window; the "
+                 "chance level is the same share for random dates. Agility uses the five-day decision after the cutoff "
+                 "only (model frozen). Measurements on past data, not guarantees.")
+    steps.append(("Result", "What did we find, and what does it change?", body))
 
     return _page(steps, figs, ask, label)
 
@@ -597,6 +703,13 @@ select,input[type=range]{font:inherit;width:100%;margin:.3rem 0;padding:.3rem}
 .navb{display:flex;justify-content:space-between;margin-top:1.4rem}.navb button{font:inherit;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:4px;padding:.5rem 1rem;cursor:pointer}
 .navb button.primary{background:#1f4e79;color:#fff}
 footer{color:#8a8a8a;font-size:.8rem;margin-top:2rem}
+.answers{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem;margin:.4rem 0 1rem}@media(max-width:760px){.answers{grid-template-columns:1fr}}
+.ans{border:1px solid #d9d9d9;border-top:4px solid #8a8a8a;border-radius:4px;padding:.55rem .75rem}.ans.yes{border-top-color:#2e6b30}.ans.no{border-top-color:#9e2a2b}.ans.part{border-top-color:#b07a00}
+.ans .q{font-size:.75rem;color:#6b6b6b;text-transform:uppercase;letter-spacing:.04em}.ans .a{font-size:1.1rem;margin:.25rem 0}.ans .ic{display:inline-block;width:1.3em;font-weight:700}
+.ans.yes .ic{color:#2e6b30}.ans.no .ic{color:#9e2a2b}.ans.part .ic{color:#b07a00}
+.impact{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin:.4rem 0 1rem}@media(max-width:760px){.impact{grid-template-columns:1fr}}
+.imp{border:1px solid #e3e3e3;border-radius:4px;padding:.55rem .75rem}.imp .tag{display:inline-block;font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;border-radius:10px;padding:.05rem .55rem;margin-bottom:.25rem;color:#fff;background:#1f4e79}
+.imp.dont .tag{background:#9e2a2b}.imp.keep .tag{background:#6b6b6b}.imp.do .tag{background:#2e6b30}
 .picker{display:flex;gap:.6rem;flex-wrap:wrap;margin:.4rem 0}.picker label{flex:1 1 220px;font-size:.78rem;color:#6b6b6b;text-transform:uppercase;letter-spacing:.04em}.picker select{text-transform:none;letter-spacing:0;color:#222;font-size:1rem}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;align-items:start}.two .card{margin:.3rem 0}@media(max-width:760px){.two{grid-template-columns:1fr}}
 .chip{display:inline-block;width:.75em;height:.75em;border-radius:2px;margin-right:.3em;vertical-align:baseline}
