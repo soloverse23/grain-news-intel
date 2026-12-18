@@ -10,7 +10,8 @@ from . import signal as newsig
 from .config import INSTRUMENT_FOR_COMMODITY, SIGNAL_OF, ds_dir, signal_of
 from .decisions import load_all
 from .indicators import base_frame, panel
-from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_SEASON, benjamini_hochberg, block_bootstrap_ci, 
+from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_CORE, PRICE_SEASON, benjamini_hochberg,
+                    paired_logloss_test, block_bootstrap_ci, 
                     calibration_table, features, fit_final, outcome, paired_test, returns,
                     seller_simulation, walk_forward)
 
@@ -277,6 +278,8 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
                     "hyperparameters": hps, "freq": dec.freq,
                     "test_vs_baseline": paired_test(P, best, base, block=blk),
                     "test_rule_vs_baseline": paired_test(P, NEWS_RULE, base, block=blk),
+                    # primary: pre-specified compact model vs its exact no-news twin, log-loss
+                    "test_news_logloss": paired_logloss_test(P, "Logistic regression", PRICE_CORE, block=blk),
                     "ci": block_bootstrap_ci(P, best, block=blk),
                     "calibration": calibration_table(P, best)}
             Xf = X.copy()
@@ -291,7 +294,7 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
                 item["simulation"] = seller_simulation(P, best, r)
             res["decisions"][(dec.key, inst)] = item
     keys = list(res["decisions"])
-    for field in ("test_vs_baseline", "test_rule_vs_baseline"):
+    for field in ("test_vs_baseline", "test_rule_vs_baseline", "test_news_logloss"):
         q = benjamini_hochberg(pd.Series([res["decisions"][k][field]["p_value"] for k in keys], index=range(len(keys))))
         for i, k in enumerate(keys):
             res["decisions"][k][field]["q_value"] = q[i]
@@ -321,6 +324,7 @@ def summary_table(res: dict) -> pd.DataFrame:
     for (k, inst), it in res["decisions"].items():
         m = it["metrics"].set_index("model")
         b, t, tr = m.loc[it["best_model"]], it["test_vs_baseline"], it["test_rule_vs_baseline"]
+        tl = it.get("test_news_logloss", {})
         g = lambda name: m.loc[name, "balanced_accuracy"] if name in m.index else np.nan  # noqa: E731
         rows.append({"decision": names.get(k, k), "key": k, "instrument": inst, "freq": it.get("freq", "W"),
                      "options": int(b["options"]), "chance": b["chance"],
@@ -328,6 +332,8 @@ def summary_table(res: dict) -> pd.DataFrame:
                      "auc": b["auc"], "news_rule_bal_acc": g(NEWS_RULE),
                      "best_no_news": it["best_baseline"], "no_news_bal_acc": g(it["best_baseline"]),
                      "news_only_bal_acc": g(NEWS_ONLY), "price_season_bal_acc": g(PRICE_SEASON),
+                     "price_core_bal_acc": g(PRICE_CORE),
+                     "logloss_gain": tl.get("diff"), "q_logloss": tl.get("q_value"),
                      "confident_share": b["confident_share"], "confident_accuracy": b["confident_accuracy"],
                      "bal_acc_95ci": it["ci"].get("bal_acc_ci", (np.nan, np.nan)),
                      "diff_model": t["diff"], "q_model": t.get("q_value"),

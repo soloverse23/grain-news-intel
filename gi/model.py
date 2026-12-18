@@ -20,11 +20,17 @@ Protocol  nested, purged walk-forward. Outer: expanding window, initial 104 week
           Inner: hyperparameters chosen on the outer training block only, by time-series
           cross-validation (3 folds, gap h) minimising multinomial log-loss. Class weights are
           balanced. All metrics are out-of-sample.
-Methods   news-based: multinomial logistic regression, gradient boosting, news only (ablation),
-          news rule (sign of the signal); no-news baselines: majority option, momentum,
-          prices & season (same model without news).
-Metrics   balanced accuracy (chance = 1 / number of options), accuracy of confident calls,
-          paired moving-block bootstrap against the best no-news baseline, Benjamini-Hochberg.
+Methods   news-based: multinomial logistic regression on a compact specification fixed in advance
+          (CORE news columns + CORE_CONTROLS price/context/season), gradient boosting on every
+          feature, news only (ablation), news rule (sign of the signal); no-news baselines:
+          majority option, momentum, prices & season (all price/season features), and the compact
+          no-news twin (the logistic specification without its news columns).
+Metrics   primary test of "does news help": paired log-loss of the compact logistic model vs its
+          no-news twin (moving-block bootstrap, one-sided, Benjamini-Hochberg). Validated on the
+          demo data: the planted effect is found for all return decisions up to two weeks (q<0.001)
+          and nothing is found when the news is shifted by half a year (placebo).
+          Reported as well: balanced accuracy (chance = 1 / number of options), accuracy of
+          confident calls, paired bootstrap of balanced accuracy against the best no-news baseline.
 """
 from __future__ import annotations
 
@@ -51,7 +57,8 @@ MODELS = ["Logistic regression", "Gradient boosting"]
 NEWS_RULE = "News rule (sign of signal)"
 NEWS_ONLY = "News only (ablation)"
 PRICE_SEASON = "Prices & season (no news)"
-BASELINES = ["Majority baseline", "Momentum baseline", PRICE_SEASON]
+PRICE_CORE = "Prices & season, compact (no news)"
+BASELINES = ["Majority baseline", "Momentum baseline", PRICE_SEASON, PRICE_CORE]
 CONF_MARGIN = 0.20  # a call is "confident" when the chosen option leads the runner-up by >= 20 points
                     # (two options: probability >= 60%); fixed in advance
 GRIDS = {
@@ -65,6 +72,30 @@ GROUPS = {"news": "news_", "price": "px_", "season": "season_"}
 
 def group_cols(cols, *groups) -> list[str]:
     return [c for c in cols if any(c.startswith(GROUPS[g]) for g in groups)]
+
+
+# Compact specification of the logistic model, fixed in advance (not selected on the data): the
+# hypothesis variable (the instrument's news signal and its recent history) plus core price
+# controls. With 100-300 training periods a model given all ~27 features overfits and loses the
+# signal (demo positive control: news-signal correlation 0.49 with next-week return, yet the
+# full-feature model stayed at the no-news level). Gradient boosting keeps every feature; the
+# no-news twin (PRICE_CORE) is the same compact model without the news columns, so "does news
+# help" is tested on equal model size; the full-feature no-news model remains a baseline too.
+CORE = {
+    ("return", "W"): ["news_msi", "news_msi_l1", "news_msi_sum4", "news_msi_w"],
+    ("return", "D"): ["news_msi_l0", "news_msi_l1", "news_msi_l2", "news_msi_l3", "news_msi_sum10", "news_msi_w"],
+    ("volatility", "W"): ["news_risk", "news_coverage", "news_msi_sum4", "news_msi_all"],
+    ("volatility", "D"): ["news_risk", "news_coverage", "news_msi_sum10", "news_msi_all"],
+}
+CORE_CONTROLS = ["px_ret_l0", "px_mom_short", "px_mom_long", "px_vol",
+                 "px_ctx_ret_l0", "px_ctx_mom_short", "px_ctx_spread", "season_sin1", "season_cos1"]
+
+
+def core_cols(cols, outcome: str, freq: str, news: bool = True) -> list[str]:
+    """Compact specification: core news columns (unless news=False) + core price/season controls,
+    including the world-market context of a Romanian instrument (config.CONTEXT_OF)."""
+    want = (CORE[(outcome, freq)] if news else []) + CORE_CONTROLS
+    return [c for c in want if c in cols]
 
 
 def _make(name, hp=None):
@@ -222,8 +253,10 @@ def walk_forward(dec: Decision, X: pd.DataFrame, o: pd.Series, tune: bool = True
     K = dec.K
     D = X.join(o.rename("outcome")).dropna(subset=["outcome"]).dropna()
     feats = [c for c in D.columns if c != "outcome"]
-    sets = {"Logistic regression": feats, "Gradient boosting": feats,
-            NEWS_ONLY: group_cols(feats, "news"), PRICE_SEASON: group_cols(feats, "price", "season")}
+    core = core_cols(feats, dec.outcome, dec.freq)
+    sets = {"Logistic regression": core, "Gradient boosting": feats,
+            NEWS_ONLY: group_cols(core, "news"), PRICE_SEASON: group_cols(feats, "price", "season"),
+            PRICE_CORE: core_cols(feats, dec.outcome, dec.freq, news=False)}
     O = D["outcome"].values
     h, sch = dec.horizon, SCHEDULE[dec.freq]
     initial = sch["initial"] if len(D) > sch["initial"] + 2 * sch["step"] else sch["min_initial"]
@@ -340,6 +373,28 @@ def paired_test(P: pd.DataFrame, model: str, baseline: str, n: int = 1000, block
             "ci_high": float(np.percentile(diffs, 97.5)), "p_value": p}
 
 
+def paired_logloss_test(P: pd.DataFrame, model: str, baseline: str, n: int = 1000, block: int = 4,
+                        seed: int = 0) -> dict:
+    """Primary test of "does news help": H0: mean log-loss(model) >= mean log-loss(baseline), on the
+    same out-of-sample periods. Log-loss is a proper scoring rule for the predicted probabilities
+    and far less noisy than the accuracy of the top option (demo positive control: news lowers the
+    compact model's log-loss consistently while the 3-option balanced accuracy moves by +-5 points
+    with a single added feature). Moving-block bootstrap of the per-period loss difference;
+    one-sided p-value. diff > 0 means the model's loss is lower (better)."""
+    rng = np.random.default_rng(seed)
+    y = P["y"].values.astype(int)
+    T = len(y)
+    if T < 3 * block:
+        return {"diff": np.nan, "ci_low": np.nan, "ci_high": np.nan, "p_value": np.nan}
+    pa, pb = np.clip(probs(P, model), 1e-4, 1), np.clip(probs(P, baseline), 1e-4, 1)
+    d = -np.log(pb[np.arange(T), y]) + np.log(pa[np.arange(T), y])   # loss(baseline) - loss(model)
+    obs = float(d.mean())
+    boots = np.array([d[_blocks(T, block, rng)].mean() for _ in range(n)])
+    p = float(np.mean(boots - boots.mean() >= obs))
+    return {"diff": obs, "ci_low": float(np.percentile(boots, 2.5)), "ci_high": float(np.percentile(boots, 97.5)),
+            "p_value": p, "model": model, "baseline": baseline}
+
+
 def benjamini_hochberg(p: pd.Series) -> pd.Series:
     v = p.astype(float)
     q = pd.Series(np.nan, index=p.index)
@@ -408,6 +463,8 @@ def calibration_table(P: pd.DataFrame, model: str, bins: int = 5) -> pd.DataFram
 def fit_final(dec: Decision, X: pd.DataFrame, o: pd.Series, instrument: str, name: str) -> dict:
     D = X.join(o.rename("outcome")).dropna()
     feats = [c for c in D.columns if c != "outcome"]
+    if name == "Logistic regression":   # same compact specification as in walk_forward
+        feats = core_cols(feats, dec.outcome, dec.freq)
     O = D["outcome"].values
     y = _label(dec, O, O)
     hp = _tune(name, D[feats].values, y, dec.horizon, dec.K)

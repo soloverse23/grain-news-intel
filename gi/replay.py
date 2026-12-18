@@ -13,7 +13,7 @@ import pandas as pd
 
 from .config import INSTRUMENT_FOR_COMMODITY, signal_of
 from .decisions import Decision
-from .model import CONF_MARGIN, _label, _make, _onehot, _proba, _tune, features, group_cols, margin, outcome, paired_test
+from .model import CONF_MARGIN, _label, _make, _onehot, _proba, _tune, core_cols, features, margin, outcome, paired_test
 
 
 _REASONS = [("news_msi_w", "News from reliable sources"), ("news_story_confirmed", "Stories confirmed by a 2nd source"),
@@ -84,6 +84,9 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     o = outcome(dec, prices, instrument, X.index)
     D = X.join(o.rename("outcome")).dropna()
     feats = [c for c in D.columns if c != "outcome"]
+    if model_name == "Logistic regression":   # same compact specification as the Learn step
+        D = D[core_cols(feats, dec.outcome, dec.freq) + ["outcome"]]
+        feats = [c for c in D.columns if c != "outcome"]
     cut = int(D.index.searchsorted(pd.Timestamp(cutoff), side="right"))
     tr_end = cut - dec.horizon
     if tr_end < 30 or cut >= len(D) - 5:
@@ -96,7 +99,7 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     hp = _tune(model_name, F[:tr_end], y_tr, dec.horizon, K)
     m = _make(model_name, hp).fit(F[:tr_end], y_tr)
     pr = _proba(m, F[cut:], K)
-    pf = [feats.index(c) for c in group_cols(feats, "price", "season")]
+    pf = [feats.index(c) for c in core_cols(feats, dec.outcome, dec.freq, news=False)]   # no-news twin
     hp0 = _tune("Logistic regression", F[:tr_end][:, pf], y_tr, dec.horizon, K)
     p0 = _proba(_make("Logistic regression", hp0).fit(F[:tr_end][:, pf], y_tr), F[cut:][:, pf], K)
     major = int(np.bincount(y_tr, minlength=K).argmax())
