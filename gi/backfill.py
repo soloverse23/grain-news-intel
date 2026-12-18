@@ -429,60 +429,70 @@ def _is_junk(text: str) -> bool:
     return count_terms(" ".join(fold(text).split()[:400]), LEX_JUNK_PAGE) > 0
 
 
-def fetch(max_urls: int | None = None, workers: int = 24, batch: int = 2000, progress=None,
-          stop: threading.Event | None = None, where: str | None = None) -> dict:
-    """Fetch frontier URLs with status 'new'. Domains are processed in parallel; requests
-    to one domain are sequential and spaced by DOMAIN_DELAY. Resumable."""
-    done_total, stats = 0, defaultdict(int)
-    while True:
-        if stop is not None and stop.is_set():
-            break
-        lim = batch if max_urls is None else min(batch, max_urls - done_total)
-        if lim <= 0:
-            break
-        cond = "status = 'new'" + (f" AND ({where})" if where else "")
-        todo = store.query(f"SELECT id, url, domain, title, seendate FROM frontier WHERE {cond} "
-                           f"ORDER BY hash(id) LIMIT {lim}")
-        if todo.empty:
-            break
-        by_dom = {d: g for d, g in todo.groupby("domain")}
+def fetch(max_urls: int | None = None, workers: int = 64, batch: int = 2000, progress=None,
+          stop: threading.Event | None = None, where: str | None = None,
+          flush_every: float = 60.0) -> dict:
+    """Fetch frontier URLs with status 'new'. Every domain has its own sequential queue (requests
+    spaced by DOMAIN_DELAY) and all domains run at once, so a slow site never holds up the others.
+    Results are saved every `flush_every` seconds (or `batch` rows), so a crash loses at most that
+    much work. Biggest domains start first. Resumable."""
+    cond = "status = 'new'" + (f" AND ({where})" if where else "")
+    todo = store.query(f"SELECT id, url, domain, title, seendate FROM frontier WHERE {cond} "
+                       f"ORDER BY hash(id)" + (f" LIMIT {int(max_urls)}" if max_urls else ""))
+    stats, done_total = defaultdict(int), 0
+    if todo.empty:
+        return {"fetched": 0, "status": {}}
+    groups = sorted((g for _, g in todo.groupby("domain")), key=len, reverse=True)
+    buf, lock = [], threading.Lock()
 
-        def run_domain(g):
-            res = []
-            for i, r in enumerate(g.itertuples()):
-                if stop is not None and stop.is_set():
-                    break
-                if i:
-                    time.sleep(DOMAIN_DELAY)
-                try:
-                    x = _fetch_one(r.url)
-                except Exception as e:  # noqa: BLE001  one bad link must not end the whole pass
-                    x = {"url": r.url, "status": "error", "http": 0, "title": "", "date": "",
-                         "text": "", "language": ""}
-                    print(f"fetch error {type(e).__name__}: {r.url}", file=sys.stderr, flush=True)
-                x.update(id=r.id, domain=r.domain, gdelt_title=r.title, seendate=r.seendate)
-                res.append(x)
-            return res
+    def run_domain(g):
+        for i, r in enumerate(g.itertuples()):
+            if stop is not None and stop.is_set():
+                break
+            if i:
+                time.sleep(DOMAIN_DELAY)
+            try:
+                x = _fetch_one(r.url)
+            except Exception as e:  # noqa: BLE001  one bad link must not end the whole pass
+                x = {"url": r.url, "status": "error", "http": 0, "title": "", "date": "",
+                     "text": "", "language": ""}
+                print(f"fetch error {type(e).__name__}: {r.url}", file=sys.stderr, flush=True)
+            x.update(id=r.id, domain=r.domain, gdelt_title=r.title, seendate=r.seendate)
+            with lock:
+                buf.append(x)
 
-        rows = []
-        with ThreadPoolExecutor(workers) as ex:
-            for fut in as_completed([ex.submit(run_domain, g) for g in by_dom.values()]):
-                rows += fut.result()
+    def flush():
+        nonlocal done_total
+        with lock:
+            rows = buf[:]
+            buf.clear()
         if not rows:
-            break
+            return
         df = pd.DataFrame(rows)
         df["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         store.upsert(df, "crawl_text")
-        upd = df[["id", "status"]]
         with store.session() as c:
-            c.register("_u", upd)
+            c.register("_u", df[["id", "status"]])
             c.execute("UPDATE frontier SET status = _u.status FROM _u WHERE frontier.id = _u.id")
             c.unregister("_u")
-        for s, n in df["status"].value_counts().items():
-            stats[s] += int(n)
+        for st, n in df["status"].value_counts().items():
+            stats[st] += int(n)
         done_total += len(df)
         if progress:
             progress(done_total, dict(stats))
+
+    with ThreadPoolExecutor(max(1, min(workers, len(groups)))) as ex:
+        futs = [ex.submit(run_domain, g) for g in groups]
+        last = time.time()
+        while not all(f.done() for f in futs):
+            time.sleep(2)
+            if time.time() - last >= flush_every or len(buf) >= batch:
+                flush()
+                last = time.time()
+        for f in futs:          # surface unexpected worker errors after saving what we have
+            if f.exception():
+                print(f"domain worker failed: {f.exception()!r}", file=sys.stderr, flush=True)
+    flush()
     return {"fetched": done_total, "status": dict(stats)}
 
 
