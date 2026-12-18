@@ -127,7 +127,7 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                      if real else "<p class='small bad'>Synthetic test prices: results have no empirical meaning.</p>"))
     steps.append(("Collect", "What news is there?",
                   _flow(f"{num(len(a))}" if crawl else "test archive",
-                        "headlines found in the GDELT news index" if crawl else "synthetic news + prices",
+                        "full-text articles from a fixed panel of news sites" if crawl else "synthetic news + prices",
                         "keep grain × Romania", num(len(rel_ids & set(a["id"]))),
                         f"relevant stories · {a[a['id'].isin(rel_ids)]['publication'].nunique()} sources")
                   + "<div class='chart' id='collect'></div>"
@@ -135,8 +135,10 @@ def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
                           "only the blue part is used."
                           + (f" Not collected yet: {', '.join(missing)}." if crawl and missing else ""))
                   + price_html
-                  + _why("The news index is searched day by day for grain terms together with Romania or the Black "
-                         "Sea. Only public listings are kept: headline, date, source, link." if crawl else
+                  + _why("Our own crawlers read the public article lists (sitemaps, site search) of 40 news and farming "
+                         "sites and keep stories whose title has a grain term; the full text is read from each public "
+                         "page, respecting robots.txt. The model uses only the sites whose articles cover every month "
+                         "evenly (a fixed panel), so a quiet week means little news, not a gap in collection." if crawl else
                          "A synthetic archive in which news has a known, delayed effect on prices. It checks that the "
                          "method finds an effect when one exists.")))
 

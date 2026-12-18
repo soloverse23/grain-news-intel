@@ -11,9 +11,9 @@ CACHE_DIR = WORKSPACE / "llm_cache"
 REPORT_DIR = WORKSPACE / "reports"
 
 # Datasets: each has its own knowledge store, source scores, engine results and models.
-#   crawl : automatically collected corpus (GDELT); grows in the background
+#   crawl : automatically collected corpus (own site crawlers + earlier GDELT links)
 #   demo  : synthetic positive control with a planted news effect
-DATASETS = {"crawl": "Collected news (GDELT)", "demo": "Synthetic demo"}
+DATASETS = {"crawl": "Collected news (own crawlers)", "demo": "Synthetic demo"}
 _dataset = [os.environ.get("GI_DATASET", "crawl")]
 
 
