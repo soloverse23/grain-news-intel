@@ -1,8 +1,8 @@
 {
- "updated": "2026-12-18T17:43+02:00",
+ "updated": "2026-12-18T18:02+02:00",
  "status": "running",
  "overall": 48.0,
- "eta": "2026-12-19T00:29+02:00",
+ "eta": "2026-12-19T01:54+02:00",
  "eta_note": null,
  "note": "The GDELT news index is limiting requests, so we added our own crawlers for 28 news and farming sites. The model no longer waits for GDELT.",
  "phases": [
