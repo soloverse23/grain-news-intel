@@ -7,7 +7,7 @@ import pandas as pd
 
 from . import analysis, extract, prices, refine, sources, store
 from . import signal as newsig
-from .config import INSTRUMENT_FOR_COMMODITY, ds_dir
+from .config import INSTRUMENT_FOR_COMMODITY, SIGNAL_OF, ds_dir, signal_of
 from .decisions import load_all
 from .indicators import base_frame, panel
 from .model import (BASELINES, MODELS, NEWS_ONLY, NEWS_RULE, PRICE_SEASON, benjamini_hochberg, block_bootstrap_ci, 
@@ -101,6 +101,45 @@ def _gdelt_panel(freq: str) -> pd.DataFrame:
     return pd.concat([np.log1p(vol), tone], axis=1)
 
 
+COVERAGE_MIN = 0.8   # a period counts as collected when >= 80% of its expected news volume is discovered
+
+
+def coverage_mask(index: pd.DatetimeIndex, freq: str) -> pd.Series | None:
+    """True for periods whose news collection is essentially complete. With an automated crawl,
+    every discovery slice has an expected article count (from the news index's volume timeline);
+    it is spread evenly over the days the slice spans. A period is complete when the slices
+    already done hold at least COVERAGE_MIN of its expected volume. Days that no slice covers have
+    not been planned and count as not collected. None when the corpus was not crawled."""
+    if not store.count("crawl_slices"):
+        return None
+    sl = store.read("crawl_slices", ["start", "end", "expected", "done"])
+    a, b = pd.to_datetime(sl["start"]), pd.to_datetime(sl["end"])
+    days = pd.date_range(min(a.min(), index.min()).normalize(), max(b.max(), index.max()).normalize(), freq="D")
+    tot, got = np.zeros(len(days)), np.zeros(len(days))
+    for s0, s1, e, done in zip(a, b, pd.to_numeric(sl["expected"]).fillna(0), sl["done"]):
+        i, j = days.searchsorted(s0.normalize()), days.searchsorted(s1.normalize(), side="right")
+        j = max(j, i + 1)
+        per_day = max(float(e), 1.0) / (j - i)
+        tot[i:j] += per_day
+        if bool(done):
+            got[i:j] += per_day
+    per = days.to_period("W-FRI").end_time.normalize() if freq == "W" else \
+        pd.DatetimeIndex(days.map(pd.offsets.BDay().rollforward)).normalize()
+    g = pd.DataFrame({"tot": tot, "got": got}, index=days).groupby(per).sum()
+    share = (g["got"] / g["tot"].replace(0, np.nan)).fillna(0)
+    return (share >= COVERAGE_MIN).reindex(index).fillna(False).astype(bool)
+
+
+def _masked(pn: pd.DataFrame, freq: str) -> pd.DataFrame:
+    m = coverage_mask(pn.index, freq)
+    if m is None:
+        return pn
+    out = pn.astype(float)
+    out.loc[~m.values] = np.nan
+    out.attrs["covered_share"] = float(m.mean())
+    return out
+
+
 def panels(weighted: bool = True) -> tuple[pd.DataFrame, dict]:
     d, _ = frames(weighted)
     ev = newsig.story_events(d, None) if len(d) else None
@@ -115,7 +154,7 @@ def panels(weighted: bool = True) -> tuple[pd.DataFrame, dict]:
         if len(g):
             pn = pn.join(g, how="left")
             pn[g.columns] = pn[g.columns].ffill().fillna(0)
-        out[f] = pn
+        out[f] = _masked(pn, f)
     return d, out
 
 
@@ -131,12 +170,12 @@ class WeightedSignal:
         key = (freq, None if cutoff is None else pd.Timestamp(cutoff))
         if key not in self._cache:
             w, pw = newsig.weights_at(self.outcomes, cutoff)
-            self._cache[key] = panel(newsig.story_frame(self.d, w, pw), freq)
+            self._cache[key] = _masked(panel(newsig.story_frame(self.d, w, pw), freq), freq)
         return self._cache[key]
 
     def msi(self, freq: str, inst: str, cutoff=None) -> pd.Series:
         pn = self.panel(freq, cutoff)
-        return pn.get(f"MSI_{inst}", pd.Series(0.0, index=pn.index))
+        return pn.get(f"MSI_{signal_of(inst)}", pd.Series(0.0, index=pn.index))
 
     def track_record(self, cutoff=None) -> pd.DataFrame:
         return newsig.track_record(self.outcomes, cutoff)
@@ -157,21 +196,52 @@ def compute_evidence(instruments: list[str] | None = None, weighted: bool = True
     d, pns = panels(weighted)
     rets = {f: returns(p, f) for f in ("W", "D")}
     wret = rets["W"]
-    insts = instruments or [i for i in sorted(set(INSTRUMENT_FOR_COMMODITY.values())) if i in wret]
+    insts = instruments or analysed_instruments(p)
+    nf = prices.native_freq(p)
     res = _load_or_new(weighted)
     res["instruments"] = insts
+    res["native_freq"] = nf
+    res["price_info"] = prices.info(p)
+    res["evidence"] = {}
     for inst in insts:
         res["evidence"][inst] = {
             "lead_lag": analysis.lead_lag(pns["W"], wret, inst),
-            "lead_lag_daily": analysis.lead_lag(pns["D"], rets["D"], inst, max_lag=10),
+            "lead_lag_daily": analysis.lead_lag(pns["D"], rets["D"], inst, max_lag=10)
+            if nf.get(inst) == "D" else pd.DataFrame(),
             "granger": analysis.granger(pns["W"], wret, inst),
             "risk_vol": {k: v for k, v in analysis.risk_volatility(pns["W"], p, inst).items() if k != "frame"},
             "heatmap": analysis.lead_corr_matrix(pns["W"], wret, inst),
         }
-    path, tests = analysis.event_study(d, p, INSTRUMENT_FOR_COMMODITY)
+    path, tests = analysis.event_study(d, p, event_instruments(p))
     res["event_study"] = {"path": path, "tests": tests}
     joblib.dump(res, engine_file())
     return res
+
+
+def analysed_instruments(p: pd.DataFrame) -> list[str]:
+    """Primary instruments (Romanian prices) first, then traded instruments that reuse their news."""
+    have = set(p["instrument"].unique())
+    prim = [i for i in dict.fromkeys(INSTRUMENT_FOR_COMMODITY.values()) if i in have]
+    return prim + [i for i in SIGNAL_OF if i in have and SIGNAL_OF[i] in prim]
+
+
+def daily_instruments(p: pd.DataFrame, insts: list[str]) -> list[str]:
+    nf = prices.native_freq(p)
+    return [i for i in insts if nf.get(i) == "D"]
+
+
+def event_instruments(p: pd.DataFrame) -> dict:
+    """Commodity -> daily-traded instrument for daily event studies: the primary instrument when it
+    trades daily, otherwise the daily instrument that carries its signal."""
+    nf, out = prices.native_freq(p), {}
+    for comm, prim in INSTRUMENT_FOR_COMMODITY.items():
+        if nf.get(prim) == "D":
+            out[comm] = prim
+        else:
+            alt = [k for k, v in SIGNAL_OF.items() if v == prim and nf.get(k) == "D"]
+            if alt:
+                out[comm] = alt[0]
+    return out
 
 
 def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> dict:
@@ -186,8 +256,11 @@ def train_decisions(tune: bool = True, weighted: bool = True, progress=None) -> 
     res["decisions"] = {}
     res["track_record"] = ws.track_record()
     decs = load_all()
+    nf = prices.native_freq(p)
     for j, dec in enumerate(decs):
         for inst in insts:
+            if dec.freq == "D" and nf.get(inst) != "D":
+                continue      # daily questions need a daily-traded price
             if progress:
                 progress(f"{dec.name} / {inst}", (j + insts.index(inst) / len(insts)) / len(decs))
             X = features(pns[dec.freq], rets[dec.freq], inst)

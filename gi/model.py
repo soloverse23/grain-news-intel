@@ -6,8 +6,14 @@ Features (known at the end of period t), in three groups
            daily lags 0-9 and 10-day sum), surprise relative to the trailing 26 periods, the
            MSI recomputed with time-aware source weights (gi.signal), MSI of all news, Risk Index,
            coverage, signed theme signals, GDELT volume and tone
-  px_      last change, short and long momentum, volatility, distance from the one-year mean
+  px_      last change, short and long momentum, volatility, distance from the one-year mean;
+           for an instrument with a world-market context (config.CONTEXT_OF, e.g. CBOT wheat
+           for Romanian wheat) the context's last change, momentum and the spread between the
+           two (both groups are given to the no-news baseline too)
   season_  two harmonics of the day of the year
+Instruments that reuse a primary instrument's news (config.SIGNAL_OF, e.g. CBOT wheat) read
+that instrument's news columns. Periods whose news collection is incomplete are missing
+(engine.coverage_mask) and are left out of training and testing.
 Label     index of the option whose outcome band the realised outcome falls into.
 Protocol  nested, purged walk-forward. Outer: expanding window, initial 104 weeks / 500 days,
           refit every 13 weeks / 60 days; the last h periods before each test block are purged.
@@ -37,7 +43,7 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .config import model_dir
+from .config import CONTEXT_OF, model_dir, signal_of
 from .decisions import Decision
 from .prices import daily_panel
 
@@ -87,7 +93,8 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
     season_ time of year (two harmonics of the week / day of the year)."""
     daily = len(panel) > 1 and (panel.index[1] - panel.index[0]).days < 7
     X = pd.DataFrame(index=panel.index)
-    own = panel.get(f"MSI_{instrument}", pd.Series(0.0, index=panel.index))
+    sig = signal_of(instrument)
+    own = panel.get(f"MSI_{sig}", pd.Series(0.0, index=panel.index))
     if daily:
         for k in range(10):
             X[f"news_msi_l{k}"] = own.shift(k)
@@ -100,7 +107,7 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
     X["news_msi_w"] = own if msi_w is None else msi_w.reindex(panel.index).fillna(0)
     for col, name in (("STCONF", "news_story_confirmed"), ("STDISP", "news_story_disputed"),
                       ("STNEW", "news_story_new")):
-        v = panel.get(f"{col}_{instrument}", pd.Series(0.0, index=panel.index))
+        v = panel.get(f"{col}_{sig}", pd.Series(0.0, index=panel.index))
         X[name] = v.rolling(5 if daily else 2, min_periods=1).sum()
     X["news_msi_all"] = panel["MSI_all"]
     X["news_risk"] = panel["RI"]
@@ -116,6 +123,14 @@ def features(panel: pd.DataFrame, ret: pd.DataFrame, instrument: str, msi_w: pd.
     X["px_mom_long"] = r.rolling(long_).sum()
     X["px_vol"] = r.rolling(long_).std()
     X["px_dev_year"] = lvl - lvl.rolling(year, min_periods=year // 2).mean()
+    ctx = CONTEXT_OF.get(instrument)
+    if ctx and ctx in ret:
+        c = ret[ctx].reindex(X.index)
+        X["px_ctx_ret_l0"] = c.fillna(0)
+        X["px_ctx_mom_short"] = c.rolling(short, min_periods=1).sum()
+        # spread: own change minus world-market change over the long window (catch-up / basis)
+        X["px_ctx_spread"] = (r.rolling(long_, min_periods=long_ // 2).sum()
+                              - c.rolling(long_, min_periods=long_ // 2).sum())
     doy = X.index.dayofyear.values / 365.25
     for k in (1, 2):
         X[f"season_sin{k}"], X[f"season_cos{k}"] = np.sin(2 * np.pi * k * doy), np.cos(2 * np.pi * k * doy)

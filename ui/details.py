@@ -141,18 +141,19 @@ elif page == "1  Data collection":
             if add and len(df):
                 st.success(f"Corpus now {add_articles(df, False)} articles.")
     with t3:
-        st.caption("Daily closes per instrument (columns: date, close). Recommended: Euronext/MATIF "
-                   "settlement prices for milling wheat, corn and rapeseed.")
+        st.caption("Real data: Romanian physical prices (European Commission, weekly, EUR/t) for wheat, "
+                   "maize and rapeseed, plus CBOT futures (daily). Or import a file per instrument "
+                   "(columns: date, close), e.g. Euronext/MATIF settlement prices.")
         c1, c2 = st.columns([2, 1])
         up = c1.file_uploader("Price file", type=["csv", "xlsx"])
-        inst = c2.selectbox("Instrument", ["WHEAT", "CORN", "RAPESEED"])
+        inst = c2.selectbox("Instrument", ["WHEAT", "CORN", "RAPESEED", "CBOT_WHEAT", "CBOT_CORN", "CBOT_SOYBEANS"])
         if up and st.button("Import prices"):
             prices.import_prices(up.getvalue(), up.name, inst)
             st.success("Imported.")
-        if st.button("Download CBOT wheat and corn (proxy)"):
+        if st.button("Download real prices (EC Romania + CBOT)"):
             try:
-                prices.download_proxies()
-                st.success("Downloaded.")
+                notes = prices.download_real()
+                st.success(f"Downloaded: {notes}")
             except Exception as e:
                 st.error(f"Download failed: {e}")
         p = prices.load()

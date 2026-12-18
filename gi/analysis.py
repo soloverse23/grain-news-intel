@@ -13,18 +13,21 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .config import signal_of
 from .prices import daily_panel, weekly_returns
 
 
 def lead_lag(panel: pd.DataFrame, wret: pd.DataFrame, instrument: str, max_lag: int = 4) -> pd.DataFrame:
-    x = panel.get(f"MSI_{instrument}")
+    x = panel.get(f"MSI_{signal_of(instrument)}")
     if x is None or instrument not in wret:
         return pd.DataFrame()
-    j = pd.concat([x.rename("msi"), wret[instrument].rename("r")], axis=1).dropna()
+    j = pd.concat([x.rename("msi"), wret[instrument].rename("r")], axis=1)   # full calendar: shifts are in time
     rows = []
     for k in range(-max_lag, max_lag + 1):
         y = j["r"].shift(-k)
         m = pd.concat([j["msi"], y], axis=1).dropna()
+        if len(m) < 10:
+            continue
         r, p = stats.pearsonr(m.iloc[:, 0], m.iloc[:, 1])
         rs, ps = stats.spearmanr(m.iloc[:, 0], m.iloc[:, 1])
         rows.append({"lag_weeks": k, "pearson_r": r, "p_value": p, "spearman_rho": rs,
@@ -41,7 +44,7 @@ def event_study(d: pd.DataFrame, prices: pd.DataFrame, instrument_of, min_intens
     ev = d[(d["intensity"] >= min_intensity) & (d["signal"] != 0)].copy()
     paths = {"bullish": [], "bearish": []}
     for _, e in ev.iterrows():
-        inst = instrument_of.get(e["impact_commodity"], "WHEAT")
+        inst = instrument_of.get(e["impact_commodity"])
         if inst not in lr:
             continue
         s = lr[inst].dropna()
@@ -72,10 +75,17 @@ def event_study(d: pd.DataFrame, prices: pd.DataFrame, instrument_of, min_intens
 
 def granger(panel: pd.DataFrame, wret: pd.DataFrame, instrument: str, maxlag: int = 4) -> pd.DataFrame:
     from statsmodels.tsa.stattools import grangercausalitytests
-    x = panel.get(f"MSI_{instrument}")
+    x = panel.get(f"MSI_{signal_of(instrument)}")
     if x is None or instrument not in wret:
         return pd.DataFrame()
-    j = pd.concat([wret[instrument].rename("r"), x.rename("msi")], axis=1).dropna()
+    j = pd.concat([wret[instrument].rename("r"), x.rename("msi")], axis=1)
+    ok = j.notna().all(axis=1)
+    run = (ok != ok.shift()).cumsum()[ok]            # longest gap-free stretch: lags must be contiguous
+    if run.empty:
+        return pd.DataFrame()
+    j = j.loc[run[run == run.value_counts().idxmax()].index]
+    if len(j) < 5 * maxlag:
+        return pd.DataFrame()
     rows = []
     for direction, cols in {"MSI -> returns": ["r", "msi"], "returns -> MSI": ["msi", "r"]}.items():
         res = grangercausalitytests(j[cols], maxlag=maxlag)
@@ -107,13 +117,14 @@ def lead_corr_matrix(panel: pd.DataFrame, wret: pd.DataFrame, instrument: str, l
     if instrument not in wret:
         return pd.DataFrame()
     r = wret[instrument].reindex(panel.index)
-    cols = [c for c in panel.columns if c in (f"MSI_{instrument}", f"MSI_top_{instrument}", "MSI_all", "RI",
+    sig = signal_of(instrument)
+    cols = [c for c in panel.columns if c in (f"MSI_{sig}", f"MSI_top_{sig}", "MSI_all", "RI",
                                                "articles", "coverage")
             or c.startswith(("CAT_", "GDELT_"))]
     out = {}
     for c in cols:
         x = panel[c]
-        if x.std() == 0:
+        if not x.std() > 0:
             continue
         out[c] = {f"week +{k}": x.corr(r.shift(-k)) for k in lags}
     return pd.DataFrame(out).T

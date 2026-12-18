@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .config import INSTRUMENT_FOR_COMMODITY
+from .config import INSTRUMENT_FOR_COMMODITY, signal_of
 from .decisions import Decision
 from .model import CONF_MARGIN, _label, _make, _onehot, _proba, _tune, features, group_cols, margin, outcome, paired_test
 
@@ -128,7 +128,7 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
     s["period"] = s["date"].dt.to_period("W-FRI").dt.end_time.dt.normalize() if dec.freq == "W" else \
         s["date"].map(pd.offsets.BDay().rollforward).dt.normalize()
     s = s[s["period"].isin(set(t)) &
-          (s["impact_commodity"].map(INSTRUMENT_FOR_COMMODITY).fillna("WHEAT") == instrument)]
+          (s["impact_commodity"].map(INSTRUMENT_FOR_COMMODITY).fillna("WHEAT") == signal_of(instrument))]
     s["abs"] = s["weighted_signal"].abs()
     s = s.sort_values("abs", ascending=False)
     heads = s.groupby("period").apply(

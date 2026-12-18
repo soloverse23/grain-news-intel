@@ -36,6 +36,29 @@ output schema is used. Model names: `GI_EXTRACTION_MODEL`, `GI_RELEVANCE_MODEL` 
 All data, caches, trained models and reports are written to `workspace/` (excluded from version
 control: exported article text is licensed content).
 
+## Prices (real data)
+
+*Prices → Download real prices* (or `prices.download_real()`) loads:
+
+| Instrument | Series | Unit | Frequency |
+|---|---|---|---|
+| WHEAT, CORN, RAPESEED | European Commission agri-food portal: Romania national average, breadmaking wheat / feed maize / rapeseed (rapeseed from mid-2021) | EUR/t | weekly |
+| CBOT_WHEAT, CBOT_CORN, CBOT_SOYBEANS | CBOT front-month continuous futures (Yahoo Finance ZW=F, ZC=F, ZS=F) | USc/bu | daily |
+
+Each weekly Romanian price is dated on its publication day, the Thursday after the reporting week,
+so no model input uses a price before it was known. Isolated reporting spikes (a jump that reverses
+the next week) are replaced by the local median. Weekly series are carried forward for at most 16
+days, so a missing report is a gap, not a flat price. The Romanian prices carry the news signal of
+their commodity. CBOT wheat and corn reuse that signal (`config.SIGNAL_OF`) and are the only
+instruments used for daily questions. CBOT prices also enter the Romanian models as world-market
+context (`config.CONTEXT_OF`), given to the no-news baseline as well.
+
+Collection completeness: with the GDELT crawl, a week counts only when at least 80% of its
+expected news volume has been discovered (`engine.coverage_mask`). Other weeks are left out of
+training, testing and the lead-lag analysis, because a missing week would look like a week without
+news. The website shows decision results only once a question has at least 52 weekly or 250 daily
+out-of-sample tests.
+
 ## Demonstration data
 
 *Overview → Load demonstration data* generates a synthetic corpus in ProQuest export format
@@ -49,7 +72,7 @@ The interactive app (Streamlit) needs a running Python server. For a public webs
 same nine-step flow is exported as a static page, with all charts and the "Ask the system"
 replays precomputed:
 
-    python -m gi.site crawl      # or: demo
+    python -m gi.site crawl      # real news + real prices (demo: synthetic positive control)
     git add site && git commit -m "Update website" && git push
 
 Vercel serves the `site/` folder (see `vercel.json`): import the GitHub repository in

@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from gi import charts, engine, prices, refine, store
+from gi import charts, config, engine, prices, refine, store
 from gi.charts import BLUE, GREY, INK, LIGHT, RED, style
 from gi.decisions import load_all
 from gi.sources import LABELS
@@ -124,7 +124,7 @@ def sources():
 def indicators(inst: str):
     d, pns = panels(version())
     pn = pns["W"]
-    col = f"MSI_{inst}"
+    col = f"MSI_{config.signal_of(inst)}"
     if col not in pn:
         st.info(f"No coded news for {inst}.")
         return
@@ -157,7 +157,7 @@ def _story_events(_v: str):
 def stories(inst: str):
     """Versions of the same news merged into stories, cross-checked, and followed over time."""
     ev = _story_events(version())
-    e = ev[ev["inst"] == inst]
+    e = ev[ev["inst"] == config.signal_of(inst)]
     if e.empty:
         return ""
     g = e.groupby("story")
@@ -351,7 +351,8 @@ def _effect(_v: str, dataset: str, cutoff: str = "2021-12-31"):
             it = eng["decisions"].get((dec.key, inst))
             if it:
                 reps[inst] = _run(_v, dataset, dec.key, inst, cutoff, it["best_model"])
-    return effect.report(_story_events(_v), prices.load(), eng["instruments"], reps, dec.K if dec else 3,
+    p = prices.load()
+    return effect.report(_story_events(_v), p, engine.daily_instruments(p, eng["instruments"]), reps, dec.K if dec else 3,
                          engine.summary_table(eng))
 
 

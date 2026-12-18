@@ -30,7 +30,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .config import INSTRUMENT_FOR_COMMODITY
+from .config import INSTRUMENT_FOR_COMMODITY, signal_of
 from .prices import daily_panel
 
 MOVE_DAYS = 10
@@ -79,7 +79,7 @@ def early_warning(ev: pd.DataFrame, prices: pd.DataFrame, instruments: list[str]
         px = P[inst].dropna()
         ep, thrs[inst] = episodes(px)
         idx = px.index
-        s = st_all[st_all["inst"] == inst].copy()
+        s = st_all[st_all["inst"] == signal_of(inst)].copy()
         s["i"] = idx.searchsorted(s["date"].values, side="left")
         s = s[s["i"] < len(idx)]
         for e in ep.itertuples():

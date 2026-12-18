@@ -92,8 +92,8 @@ if i == 0:
                 st.rerun()
             if store.count("frontier") and st.button("Add collected articles"):
                 backfill.promote_metadata()
-                if not store.count("prices"):
-                    prices.download_proxies(a0.isoformat())
+                if not prices.is_real(prices.load()):
+                    prices.download_real("2016-01-01")
                 st.rerun()
 
 elif i == 1:

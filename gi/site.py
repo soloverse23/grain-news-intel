@@ -23,6 +23,7 @@ from .model import returns
 
 OUT = config.ROOT / "site"
 GREEN = "#2e6b30"
+MIN_TEST = {"W": 52, "D": 250}   # out-of-sample periods a decision needs before its results are shown
 
 
 def _fig(fig: go.Figure, height: int | None = None) -> dict:
@@ -77,15 +78,36 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     fig.update_layout(barmode="stack")
     figs["collect"] = _fig(style(fig, "", 300, "articles"))
     crawl = config.dataset() == "crawl"
+    label = config.DATASETS[config.dataset()] + (" · real prices (EC Romania, CBOT)" if prices.is_real(p) else " · synthetic prices")
     busiest = a["year"].value_counts().idxmax()
+    pinfo = prices.info(p)
+    real = prices.is_real(p)
+    unit = dict(zip(pinfo["instrument"], pinfo["unit"])) if len(pinfo) else {}
+    name = config.instrument_name
+    prow = "".join(
+        f"<tr><td>{html.escape(name(r.instrument))}</td><td>{html.escape(str(r.source))}</td>"
+        f"<td>{html.escape(r.unit or '')}</td><td>{'weekly' if r.freq == 'W' else 'daily'}</td>"
+        f"<td>{r.first:%Y-%m-%d} – {r.last:%Y-%m-%d}</td></tr>" for r in pinfo.itertuples())
+    cov = pns["W"].attrs.get("covered_share")
+    cov_txt = (f" News collection is complete for {cov:.0%} of weeks so far; weeks still being collected are "
+               "left out of every test and shown as gaps." if cov is not None and cov < 0.999 else "")
+    price_html = ("<h4>Prices used</h4><table class='ex'><tr><td><b>series</b></td><td><b>source</b></td>"
+                  "<td><b>unit</b></td><td><b>frequency</b></td><td><b>period</b></td></tr>" + prow + "</table>"
+                  + ("<p class='small'>All prices are real market data. Romanian prices are the weekly national "
+                     "averages Romania reports to the European Commission, dated on the day they are published "
+                     "(the Thursday after the reporting week), so no test uses a price before it was known. "
+                     "Isolated reporting errors (a jump reversed the next week) are replaced by the local median. "
+                     "CBOT futures are daily settlements of the front-month contract; they are the world-market "
+                     "context for the Romanian prices and the basis of the daily (five-day) question." + cov_txt + "</p>"
+                     if real else "<p class='small bad'>Synthetic test prices: results have no empirical meaning.</p>"))
     steps.append(("Collect", "What news is there?",
                   _flow("2017–2024" if crawl else "test archive", "GDELT news index" if crawl else "synthetic news + prices",
                         "search: grain × Romania", num(len(a)), f"articles · {a['publication'].nunique()} sources")
                   + "<div class='chart' id='collect'></div>"
                   + _take(f"Busiest year: {busiest}. Largest source: {a['publication'].value_counts().index[0]}.")
+                  + price_html
                   + _why("The news index is searched day by day for grain terms together with Romania or the Black "
-                         "Sea. Only public listings are kept: headline, date, source, link. Prices are CBOT wheat "
-                         "and corn futures, a proxy for Romanian export prices." if crawl else
+                         "Sea. Only public listings are kept: headline, date, source, link." if crawl else
                          "A synthetic archive in which news has a known, delayed effect on prices. It checks that the "
                          "method finds an effect when one exists.")))
 
@@ -167,7 +189,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     # 6 signal
     insts = eng["instruments"]
     for inst in insts:
-        col = f"MSI_{inst}"
+        col = f"MSI_{config.signal_of(inst)}"
         pn = pns["W"]
         fig = go.Figure()
         if col in pn:
@@ -175,7 +197,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                                  marker_color=np.where(pn[col] >= 0, BLUE, RED)))
         if inst in px:
             s = px[inst].dropna()
-            fig.add_trace(go.Scatter(x=s.index, y=s, name=f"{inst} price", yaxis="y2", line=dict(color=INK, width=1.2)))
+            fig.add_trace(go.Scatter(x=s.index, y=s, name=f"price ({unit.get(inst, '')})", yaxis="y2",
+                                     line=dict(color=INK, width=1.2), connectgaps=False))
         fig.update_layout(yaxis2=dict(overlaying="y", side="right", showgrid=False))
         figs[f"signal_{inst}"] = _fig(style(fig, "", 320, "weekly news signal"))
     from . import signal as newsig
@@ -195,7 +218,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                          "repeat adds nothing and a contradicting version pulls it back. Confirmed: a second independent "
                          "source agrees (agreement ≥ 60%). Disputed: a later version points the other way. Source weights "
                          "come from each source's record of pointing the right way over the next five trading days.")
-    tabs = "".join(f"<button class='tab' onclick=\"showInst('signal','{i}',this)\">{i}</button>" for i in insts)
+    tabs = "".join(f"<button class='tab' onclick=\"showInst('signal','{i}',this)\">{html.escape(name(i))}</button>" for i in insts)
     steps.append(("Signal", "What did the news say each week?",
                   _flow(num(len(d)), "coded articles", "sum per week", num(len(pns["W"])), "weeks of signal")
                   + f"<div class='tabs'>{tabs}</div>"
@@ -209,23 +232,28 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     vtxt = {}
     for inst in insts:
         ev = eng["evidence"][inst]
-        figs[f"ll_{inst}"] = _fig(charts.lead_lag(ev["lead_lag"]), 260)
         ll = ev["lead_lag"]
+        if ll.empty:
+            vtxt[inst] = f"Not enough weeks with both news and prices for {name(inst)}."
+            continue
+        figs[f"ll_{inst}"] = _fig(charts.lead_lag(ll), 260)
         sig = ll[(ll["p_value"] < 0.05) & (ll["lag_weeks"] > 0)]
         if len(sig):
             r = sig.loc[sig["pearson_r"].abs().idxmax()]
-            vtxt[inst] = (f"Yes for {inst}: the signal is followed by price moves {int(r['lag_weeks'])} week(s) later "
+            vtxt[inst] = (f"Yes for {name(inst)}: the signal is followed by price moves {int(r['lag_weeks'])} week(s) later "
                           f"(r = {r['pearson_r']:.2f}).")
         elif (ll["p_value"] < 0.05).any():
-            vtxt[inst] = f"Partly for {inst}: news and prices move together, but news does not lead."
+            vtxt[inst] = f"Partly for {name(inst)}: news and prices move together, but news does not lead."
         else:
-            vtxt[inst] = f"No for {inst}: no lag shows a link beyond chance."
+            vtxt[inst] = f"No for {name(inst)}: no lag shows a link beyond chance."
     es = eng.get("event_study", {})
     if len(es.get("path", [])):
         figs["event"] = _fig(charts.event_path(es["path"]), 280)
-    tabs = "".join(f"<button class='tab' onclick=\"showInst('ll','{i}',this)\">{i}</button>" for i in insts)
+    tabs = "".join(f"<button class='tab' onclick=\"showInst('ll','{i}',this)\">{html.escape(name(i))}</button>" for i in insts)
     steps.append(("Compare", "Does news move before prices?",
                   _flow("signal", "+ prices", "compare timing", "lead · lag", "correlation by week")
+                  + (f"<p class='small bad'>Preliminary: based on the {cov:.0%} of weeks whose news collection is "
+                     "complete.</p>" if cov is not None and cov < 0.999 else "")
                   + f"<div class='tabs'>{tabs}</div>"
                   + "".join(f"<div class='inst-ll' data-inst='{i}'><div class='chart' id='ll_{i}'></div>"
                             f"{_take(vtxt[i])}</div>" for i in insts)
@@ -235,9 +263,24 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                          "signal needs. Left of zero: prices moved first. Red bars are significant at 5%. The lower "
                          "chart averages price changes beyond normal drift around strong news.")))
 
+    # results are shown only for decisions tested on enough out-of-sample periods
+    good = {k: v for k, v in eng["decisions"].items() if len(v["P"]) >= MIN_TEST.get(v.get("freq", "W"), 52)}
+    eng = {**eng, "decisions": good}
+    if not good:
+        covw = f"{cov:.0%} of weeks" if cov is not None else "part of the period"
+        steps.append(("Results", "Can it learn good decisions?",
+                      _take("Not yet. News collection is still running: complete news exists for " + covw +
+                            ", too few to train and test the decision models honestly. These results appear when "
+                            "collection is complete.")
+                      + _why("Every model is trained on the past and tested on the following periods. Weeks whose "
+                             "news is still being collected are left out, because a missing week would look like a "
+                             f"week without news. Results are shown once a question has at least {MIN_TEST['W']} "
+                             f"weekly or {MIN_TEST['D']} daily out-of-sample tests.")))
+        return _page(steps, figs, {"items": {}, "prices": {}}, label)
+
     # 8 learn
     st_ = engine.summary_table(eng)
-    labs = st_["decision"].str.replace(" (daily)", "", regex=False) + " · " + st_["instrument"]
+    labs = st_["decision"].str.replace(" (daily)", "", regex=False) + " · " + st_["instrument"].map(name)
     fig = go.Figure()
     fig.add_trace(go.Bar(y=labs, x=st_["no_news_bal_acc"], name="without news", orientation="h", marker_color=LIGHT))
     fig.add_trace(go.Bar(y=labs, x=st_["bal_acc"], name="with news", orientation="h", marker_color=BLUE))
@@ -326,7 +369,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     for inst in insts:
         s = px[inst].dropna()
         ask["prices"][inst] = {"t": [f"{v:%Y-%m-%d}" for v in s.index], "y": [round(float(v), 4) for v in s.values]}
-    qopts = "".join(f"<option value='{k}'>{html.escape(v['question'])} — {v['inst']}</option>"
+    qopts = "".join(f"<option value='{k}'>{html.escape(v['question'])} — {html.escape(name(v['inst']))}</option>"
                     for k, v in ask["items"].items())
     steps.append(("Ask", "Would it have advised you well?",
                   "<p class='small'>The system learned from the data up to the cutoff only. Pick a question and step "
@@ -345,7 +388,7 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
 
     # 10 result
     from . import effect
-    R = effect.report(sev, p, insts, five, decs["five_day"].K if "five_day" in decs else 3, st_)
+    R = effect.report(sev, p, engine.daily_instruments(p, insts), five, decs["five_day"].K if "five_day" in decs else 3, st_)
     ew, ag = R["early"], R["agility_summary"]
     if len(ew["moves"]):
         by = ew["by_category"].dropna(subset=["mean_lead_days"]).sort_values("mean_lead_days")
@@ -416,8 +459,11 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
                      "with news and with the same model without news. Measurements on past data, not guarantees.")
         steps.append(("Result", "Does it work, and how much earlier?", body))
 
+    return _page(steps, figs, ask, label)
+
+
+def _page(steps, figs, ask, label) -> Path:
     OUT.mkdir(exist_ok=True)
-    label = config.DATASETS[config.dataset()]
     page = _TEMPLATE.replace("__STEPS__", json.dumps([[a, b] for a, b, _ in steps])).replace(
         "__BODY__", "".join(f"<section class='step' id='s{k}'><div class='stepno'>Step {k + 1} of {len(steps)}</div>"
                             f"<h2>{q}</h2>{body}</section>" for k, (_, q, body) in enumerate(steps))).replace(
@@ -489,7 +535,7 @@ function showInst(kind,inst,btn){document.querySelectorAll('.inst-'+kind).forEac
  btn.parentNode.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b===btn));setTimeout(drawVisible,20)}
 function srcExplain(){const s=document.getElementById('srcsel');document.getElementById('srcexp').textContent=SRCEXP[s.value]}
 let A=null;
-function askInit(){A=ASK.items[document.getElementById('q').value];if(!A)return;const sl=document.getElementById('slider');
+function askInit(){if(!document.getElementById('q'))return;A=ASK.items[document.getElementById('q').value];if(!A)return;const sl=document.getElementById('slider');
  document.getElementById('choice').innerHTML='<div class="choice">'+A.opts.map((o,k)=>`<div style="border-top-color:${A.cols[k]}"><b>${esc(o)}</b><span>right if the ${esc(A.bands[k])}</span></div>`).join('')+'</div>';
  sl.max=A.rows.length-1;sl.value=0;askAll();askShow()}
 function askMove(d){const sl=document.getElementById('slider');sl.value=Math.max(0,Math.min(+sl.max,+sl.value+d));askShow()}

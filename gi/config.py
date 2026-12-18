@@ -85,10 +85,28 @@ COMMODITIES = ["wheat", "corn", "barley", "rapeseed", "sunflower", "general"]
 ORIGINS = ["romanian", "ukrainian_transit", "both", "other", "not_applicable"]
 
 # Instruments the market module expects (user may import any symbol).
+# Primary instruments carry the commodity's news signal (MSI_WHEAT, ...). With real data they are
+# Romanian physical prices (weekly, European Commission); see prices.REAL_SERIES.
 INSTRUMENT_FOR_COMMODITY = {
     "wheat": "WHEAT", "corn": "CORN", "barley": "WHEAT", "rapeseed": "RAPESEED",
     "sunflower": "RAPESEED", "general": "WHEAT",
 }
+# Further traded instruments analysed with the signal of a primary instrument (daily futures).
+SIGNAL_OF = {"CBOT_WHEAT": "WHEAT", "CBOT_CORN": "CORN"}
+# World-market context for an instrument: price inputs only (also given to the no-news baseline).
+CONTEXT_OF = {"WHEAT": "CBOT_WHEAT", "CORN": "CBOT_CORN", "RAPESEED": "CBOT_SOYBEANS"}
+INSTRUMENT_NAMES = {"WHEAT": "Wheat · Romania", "CORN": "Maize · Romania", "RAPESEED": "Rapeseed · Romania",
+                    "CBOT_WHEAT": "Wheat · CBOT futures", "CBOT_CORN": "Corn · CBOT futures",
+                    "CBOT_SOYBEANS": "Soybeans · CBOT futures"}
+
+
+def signal_of(instrument: str) -> str:
+    """The primary instrument whose news signal applies to `instrument`."""
+    return SIGNAL_OF.get(instrument, instrument)
+
+
+def instrument_name(instrument: str) -> str:
+    return INSTRUMENT_NAMES.get(instrument, instrument)
 
 # --- Lexicons (used by the transparent offline baseline and by the screen) ----
 # English terms plus Romanian equivalents (written without diacritics: text is folded
