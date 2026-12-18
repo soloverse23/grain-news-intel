@@ -16,6 +16,7 @@ p{color:#555;line-height:1.6}
 .prog .main .trk{height:10px}.prog .main .trk div{height:10px}
 .prog .det{font-size:.75rem;color:#999;margin-top:.15rem}
 .upd{font-size:.75rem;color:#aaa;margin-top:1.2rem}
+.note{font-size:.85rem;color:#555;max-width:420px;margin:1.6rem auto 0;line-height:1.5}
 .cd{display:flex;justify-content:center;gap:1.2rem;margin:2.2rem 0 .4rem}
 .cd div{min-width:3.6rem}
 .cd b{display:block;font-size:2rem;font-weight:400;color:#1f4e79;font-variant-numeric:tabular-nums}
@@ -27,6 +28,7 @@ p{color:#555;line-height:1.6}
 <p>We are gathering new news and price data for Romania's grain trade and retraining the model. The full site will be back once this work is done.</p>
 <div class="cd" id="cd"><div><b id="d">–</b><span>days</span></div><div><b id="h">–</b><span>hours</span></div><div><b id="m">–</b><span>min</span></div><div><b id="s">–</b><span>sec</span></div></div>
 <p class="eta" id="eta">Estimated time until the site is back</p>
+<p class="note" id="note" style="display:none"></p>
 <div class="prog" id="prog"></div>
 <p class="upd" id="upd"></p>
 <script>
@@ -55,8 +57,12 @@ function load(){
     var h=row('Overall progress',j.overall,'','main');
     (j.phases||[]).forEach(function(x){h+=row(x.name,x.pct,x.detail)});
     var el=document.getElementById('prog');el.innerHTML=h;el.style.display='block';
-    if(j.eta){var e=new Date(j.eta);if(!isNaN(e)){end=e;
+    var cd=document.getElementById('cd');
+    if(j.eta){var e=new Date(j.eta);if(!isNaN(e)){end=e;cd.style.display='';
       eta.textContent='Estimated finish: '+end.toLocaleString(undefined,f)+', based on the current pace. This is an estimate and may shift.'}}
+    else if(j.eta_note){cd.style.display='none';eta.textContent=j.eta_note}
+    var n=document.getElementById('note');
+    if(j.note){n.textContent=j.note;n.style.display='block'}else{n.style.display='none'}
     document.getElementById('upd').textContent='Progress last updated '+new Date(j.updated).toLocaleString(undefined,f)+
       (j.status==='paused'?' (collection is paused and will resume shortly)':'');
   }).catch(function(){});
