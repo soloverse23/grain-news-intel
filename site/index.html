@@ -7,9 +7,15 @@ main{max-width:640px;margin:0 auto;padding:4rem 1.2rem;text-align:center}
 .title{font-size:1.25rem;color:#1f4e79}
 h1{font-weight:400;font-size:1.7rem;margin:1.2rem 0 .6rem}
 p{color:#555;line-height:1.6}
-.bar{height:4px;background:#eee;margin:2rem auto;max-width:280px;overflow:hidden;border-radius:2px}
-.bar div{height:4px;width:35%;background:#1f4e79;animation:m 1.6s ease-in-out infinite}
-@keyframes m{0%{margin-left:-35%}100%{margin-left:100%}}
+.prog{margin:2.4rem auto 0;max-width:420px;text-align:left;display:none}
+.prog .row{margin:.9rem 0}
+.prog .lab{display:flex;justify-content:space-between;font-size:.85rem;color:#444}
+.prog .lab b{font-weight:400;color:#1f4e79;font-variant-numeric:tabular-nums}
+.prog .trk{height:6px;background:#eee;border-radius:3px;overflow:hidden;margin-top:.3rem}
+.prog .trk div{height:6px;background:#1f4e79;border-radius:3px;transition:width .6s}
+.prog .main .trk{height:10px}.prog .main .trk div{height:10px}
+.prog .det{font-size:.75rem;color:#999;margin-top:.15rem}
+.upd{font-size:.75rem;color:#aaa;margin-top:1.2rem}
 .cd{display:flex;justify-content:center;gap:1.2rem;margin:2.2rem 0 .4rem}
 .cd div{min-width:3.6rem}
 .cd b{display:block;font-size:2rem;font-weight:400;color:#1f4e79;font-variant-numeric:tabular-nums}
@@ -21,7 +27,8 @@ p{color:#555;line-height:1.6}
 <p>We are gathering new news and price data for Romania's grain trade and retraining the model. The full site will be back once this work is done.</p>
 <div class="cd" id="cd"><div><b id="d">–</b><span>days</span></div><div><b id="h">–</b><span>hours</span></div><div><b id="m">–</b><span>min</span></div><div><b id="s">–</b><span>sec</span></div></div>
 <p class="eta" id="eta">Estimated time until the site is back</p>
-<div class="bar"><div></div></div>
+<div class="prog" id="prog"></div>
+<p class="upd" id="upd"></p>
 <script>
 (function(){
 var end=new Date('2026-12-19T20:00:00+02:00'),
@@ -39,6 +46,22 @@ function t(){
   if(r===0){eta.textContent='Almost done: the final steps are taking a little longer than estimated.';clearInterval(i)}
 }
 var i=setInterval(t,1000);t();
+// live progress: progress.json is regenerated from the running job every 15 minutes
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function row(name,pct,det,cls){return '<div class="row '+(cls||'')+'"><div class="lab"><span>'+esc(name)+'</span><b>'+pct.toFixed(1)+'%</b></div><div class="trk"><div style="width:'+Math.min(100,Math.max(0,pct))+'%"></div></div>'+(det?'<div class="det">'+esc(det)+'</div>':'')+'</div>'}
+function load(){
+  fetch('/progress.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+    if(!j)return;
+    var h=row('Overall progress',j.overall,'','main');
+    (j.phases||[]).forEach(function(x){h+=row(x.name,x.pct,x.detail)});
+    var el=document.getElementById('prog');el.innerHTML=h;el.style.display='block';
+    if(j.eta){var e=new Date(j.eta);if(!isNaN(e)){end=e;
+      eta.textContent='Estimated finish: '+end.toLocaleString(undefined,f)+', based on the current pace. This is an estimate and may shift.'}}
+    document.getElementById('upd').textContent='Progress last updated '+new Date(j.updated).toLocaleString(undefined,f)+
+      (j.status==='paused'?' (collection is paused and will resume shortly)':'');
+  }).catch(function(){});
+}
+load();setInterval(load,300000);
 })();
 </script>
 </main></body></html>

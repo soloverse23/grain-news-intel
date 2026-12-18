@@ -1,0 +1,23 @@
+{
+ "updated": "2026-12-18T13:25+02:00",
+ "status": "running",
+ "overall": 15.9,
+ "eta": null,
+ "phases": [
+  {
+   "name": "Finding news (GDELT, 2022-2026)",
+   "pct": 10.2,
+   "detail": "69 of ~676 time slices"
+  },
+  {
+   "name": "Reading full text",
+   "pct": 64.6,
+   "detail": "6,026 of 9,328 links checked, 2,852 with text"
+  },
+  {
+   "name": "Training the model",
+   "pct": 0.0,
+   "detail": "after collection"
+  }
+ ]
+}
