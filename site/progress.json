@@ -1,24 +1,24 @@
 {
- "updated": "2026-12-18T21:32+02:00",
- "status": "paused",
- "overall": 79.2,
- "eta": "2026-12-19T00:34+02:00",
+ "updated": "2026-12-18T21:47+02:00",
+ "status": "training",
+ "overall": 97.0,
+ "eta": "2026-12-19T00:47+02:00",
  "eta_note": null,
  "note": "News is collected by our own crawlers from 40 news and farming sites.",
  "phases": [
   {
    "name": "Finding news: our own crawlers (40 sites)",
-   "pct": 98.4,
-   "detail": "39 of 40 sites done, 29,339 new links; still running: emerging-europe.com 34% (2/7 search terms, current term 40% (years))"
+   "pct": 100.0,
+   "detail": "40 of 40 sites done, 29,339 new links"
   },
   {
    "name": "Reading full text",
-   "pct": 99.5,
-   "detail": "38,479 of 38,667 links checked, 29,688 with text"
+   "pct": 100.0,
+   "detail": "38,667 of 38,667 links checked, 29,876 with text"
   },
   {
    "name": "Training the model",
-   "pct": 0.0,
+   "pct": 85.0,
    "detail": "after collection"
   }
  ]
