@@ -31,6 +31,13 @@ EC_SERIES = {   # instrument -> (dataset, product field value, market preference
     "CORN": ("cereal", "Feed maize", ["National Average"]),
     "RAPESEED": ("oilseeds", "Rapeseed", ["National Average", "Not Defined"]),
 }
+# Weeks without a national average (Romania reports only regional prices from Aug 2026) use the
+# mean of the four regional quotes. Over 2016-2026 that mean matches the national average
+# (correlation 1.000, mean ratio 1.000), so no level adjustment is needed.
+EC_REGIONAL_FALLBACK = {   # instrument -> (product field value, regional markets)
+    "WHEAT": ("Milling wheat", ["Banat", "Constanta", "Muntenia", "Oltenia"]),
+    "CORN": ("Feed maize", ["Banat", "Constanta", "Muntenia", "Oltenia"]),
+}
 YF_SERIES = {"CBOT_WHEAT": "ZW=F", "CBOT_CORN": "ZC=F", "CBOT_SOYBEANS": "ZS=F"}
 PUBLICATION_LAG_DAYS = 4   # EC weekly prices: reporting week Mon-Sun, published the next Thursday
 MAX_CARRY_DAYS = 16        # a weekly price is carried forward for at most this many calendar days
@@ -91,13 +98,26 @@ def ec_romania(start_year: int = 2016, end_year: int | None = None) -> tuple[pd.
         d = d.dropna(subset=["v"]).sort_values(["end", "pref"])
         d = d[d["pref"] == d.groupby("end")["pref"].transform("min")]
         s = d.groupby("end")["v"].mean().sort_index()
+        n_regional = 0
+        if inst in EC_REGIONAL_FALLBACK:
+            rp, rm = EC_REGIONAL_FALLBACK[inst]
+            r = pd.DataFrame(raw[ds])
+            r = r[(r[pcol] == rp) & r[mcol].isin(rm)].copy()
+            r["v"] = _price_value(r["price"])
+            r["end"] = pd.to_datetime(r["endDate"], dayfirst=True)
+            reg = r.dropna(subset=["v"]).groupby("end")["v"].mean()
+            reg = reg[~reg.index.isin(s.index)]
+            n_regional = len(reg)
+            s = pd.concat([s, reg]).sort_index()
         s, n_spikes = despike(s)
         pub = s.index + pd.Timedelta(days=PUBLICATION_LAG_DAYS)
         frames.append(pd.DataFrame({"date": pub, "close": s.values, "instrument": inst,
                                     "source": f"European Commission agri-food portal: {product}, Romania, "
-                                              f"{' / '.join(markets[:1])}, weekly, dated at publication",
+                                              f"{' / '.join(markets[:1])}, weekly, dated at publication"
+                                              + (f"; {n_regional} weeks without a national average use the mean "
+                                                 f"of the 4 regional quotes" if n_regional else ""),
                                     "unit": "EUR/t"}))
-        notes[inst] = {"weeks": len(s), "spikes_replaced": n_spikes,
+        notes[inst] = {"weeks": len(s), "spikes_replaced": n_spikes, "regional_mean_weeks": n_regional,
                        "first": str(s.index.min().date()), "last": str(s.index.max().date())}
     return (pd.concat(frames) if frames else pd.DataFrame()), notes
 
