@@ -1,8 +1,8 @@
 {
- "updated": "2026-12-18T19:25+02:00",
+ "updated": "2026-12-18T19:32+02:00",
  "status": "running",
- "overall": 64.2,
- "eta": "2026-12-19T00:48+02:00",
+ "overall": 66.0,
+ "eta": "2026-12-19T00:31+02:00",
  "eta_note": null,
  "note": "News is collected by our own crawlers from 28 news and farming sites.",
  "phases": [
@@ -13,8 +13,8 @@
   },
   {
    "name": "Reading full text",
-   "pct": 64.8,
-   "detail": "24,370 of 37,611 links checked, 17,596 with text"
+   "pct": 68.9,
+   "detail": "25,903 of 37,611 links checked, 19,024 with text"
   },
   {
    "name": "Training the model",
