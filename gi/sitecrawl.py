@@ -67,7 +67,34 @@ SITES = {
     "seenews.com": ("English", "Bulgaria", "sitemap", True),
     "intellinews.com": ("English", "Germany", "sitemap", True),
     "farmpolicynews.illinois.edu": ("English", "United States", "sitemap", True),
+    # second wave (2026-12-18): general / regional outlets that allow crawling; a grain term AND a
+    # region term (Romania, Ukraine, Black Sea, Danube, Odesa, Constanta, Moldova, corridor) required
+    "euronews.com": ("English", "France", "sitemap", True, True),
+    "independent.co.uk": ("English", "United Kingdom", "sitemap", True, True),
+    "voanews.com": ("English", "United States", "sitemap", True, True),
+    "kyivpost.com": ("English", "Ukraine", "wp", True, True),
+    "emerging-europe.com": ("English", "United Kingdom", "wp", True, True),
+    "agweb.com": ("English", "United States", "sitemap", True, True),
+    "nasdaq.com": ("English", "United States", "sitemap", True, True),
+    "fwi.co.uk": ("English", "United Kingdom", "sitemap", True, True),
+    "dailysabah.com": ("English", "Turkey", "sitemap", True, True),
+    "hurriyetdailynews.com": ("English", "Turkey", "sitemap", True, True),
+    "moldpres.md": ("Romanian", "Moldova", "sitemap", True, True),
+    "newsmaker.md": ("Romanian", "Moldova", "wp", True, True),
 }
+_REGION = ("roman", "ukrain", "ucrain", "danub", "dunar", "odes", "constant", "moldov", "corridor",
+           "coridor", "izmail", "ismail", "bulgar")
+
+
+def needs_region(host: str) -> bool:
+    v = SITES.get(host, ())
+    return len(v) > 4 and bool(v[4])
+
+
+def is_region(text: str) -> bool:
+    t = fold(text)
+    return "black sea" in t or "marea neagra" in t or any(
+        w.startswith(_REGION) for w in re.findall(r"[a-z]+", t))
 WP_TERMS = {"Romanian": ["grau", "porumb", "cereale", "recolta", "orz", "rapita", "floarea-soarelui"],
             "English": ["wheat", "grain", "corn", "maize", "barley", "rapeseed", "sunflower"]}
 
@@ -206,7 +233,8 @@ def sitemap_links(site: _Site) -> list[dict]:
             if not e["loc"] or not d or not (WINDOW[0] <= d <= WINDOW[1]):
                 continue
             slug = e["loc"].split("://", 1)[-1].split("/", 1)[-1]
-            if is_grain(slug.replace("-", " ").replace("_", " ") + " " + e["title"]):
+            txt = slug.replace("-", " ").replace("_", " ") + " " + e["title"]
+            if is_grain(txt) and (not needs_region(site.host) or is_region(txt)):
                 links.append({"url": e["loc"], "title": e["title"], "date": d})
         if children % 50 == 0:
             _log(f"{site.host}: {children} sitemaps read, {len(links)} grain links")
@@ -236,7 +264,10 @@ def wp_links(site: _Site, language: str, title_filter: bool) -> list[dict]:
                     t = re.sub(r"&#?\w+;", " ", t).strip()
                     if not (x.get("date") or "")[:4].isdigit():
                         continue
-                    if title_filter and not is_grain(t + " " + x.get("link", "").replace("-", " ")):
+                    txt = t + " " + x.get("link", "").replace("-", " ")
+                    if title_filter and not is_grain(txt):
+                        continue
+                    if needs_region(site.host) and not is_region(txt):
                         continue
                     links.append({"url": x.get("link", ""), "title": t, "date": (x.get("date") or "")[:10]})
                 page += 1
@@ -270,7 +301,7 @@ def _done() -> set:
 
 
 def run_site(host: str) -> dict:
-    language, country, channel, tf = SITES[host]
+    language, country, channel, tf = SITES[host][:4]
     try:
         site = _Site(host)
     except Exception as e:  # noqa: BLE001
@@ -317,9 +348,11 @@ def _rule(df: pd.DataFrame) -> pd.Series:
     """The site crawlers' selection rule, applied to any link: panel domain, grain term in title or
     URL slug, date in WINDOW."""
     slug = df["url"].fillna("").str.split("/", n=3).str[-1].str.replace(r"[-_/]", " ", regex=True)
-    grain = (df["title"].fillna("") + " " + slug).map(is_grain)
+    txt = df["title"].fillna("") + " " + slug
+    site = _site_of(df["url"])
+    ok = txt.map(is_grain) & (~site.map(needs_region) | txt.map(is_region))
     d = df["date"].astype(str).str[:10]
-    return (_site_of(df["url"]) != "") & grain & d.between(*WINDOW)
+    return (site != "") & ok & d.between(*WINDOW)
 
 
 def coverage_report() -> pd.DataFrame:
