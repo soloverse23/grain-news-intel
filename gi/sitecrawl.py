@@ -399,11 +399,18 @@ def _rule(df: pd.DataFrame) -> pd.Series:
     return (site != "") & ok & d.between(*WINDOW)
 
 
-def coverage_report() -> pd.DataFrame:
-    """Per site: links per month over the window (all discoverers, crawler rule applied), share of
-    months with links, longest empty run, weekly coefficient of variation, panel eligibility."""
-    f = store.query("SELECT url, title, seendate FROM frontier WHERE seendate >= ?", [WINDOW[0][:4]])
-    f["date"] = pd.to_datetime(f["seendate"].str[:8], format="%Y%m%d", errors="coerce").dt.strftime("%Y-%m-%d")
+def coverage_report(source: str = "frontier") -> pd.DataFrame:
+    """Per site: items per month over the window (all discoverers, crawler rule applied), share of
+    months with items, longest empty run, weekly coefficient of variation, panel eligibility.
+    source='frontier' counts discovered links; source='articles' counts full-text articles in the
+    corpus, which is what the model sees (a paywalled site can have links but few texts)."""
+    if source == "articles":
+        f = store.query("SELECT url, title, date FROM articles WHERE channel = 'crawl'")
+        f["date"] = pd.to_datetime(f["date"].astype(str).str[:10], errors="coerce").dt.strftime("%Y-%m-%d")
+    else:
+        f = store.query("SELECT url, title, seendate FROM frontier WHERE seendate >= ?", [WINDOW[0][:4]])
+        f["date"] = pd.to_datetime(f["seendate"].str[:8], format="%Y%m%d", errors="coerce").dt.strftime("%Y-%m-%d")
+    f = f.dropna(subset=["date"])
     f = f[_rule(f)]
     f["site"] = _site_of(f["url"])
     months = pd.period_range(WINDOW[0], WINDOW[1], freq="M")
@@ -424,8 +431,8 @@ def coverage_report() -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("links", ascending=False)
 
 
-def panel_sites() -> list[str]:
-    return coverage_report().query("panel")["site"].tolist()
+def panel_sites(source: str = "articles") -> list[str]:
+    return coverage_report(source).query("panel")["site"].tolist()
 
 
 def restrict_to_panel() -> dict:
