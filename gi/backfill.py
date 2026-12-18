@@ -45,7 +45,7 @@ from .config import USER_AGENT, WORKSPACE
 from .ingest import _finish
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
-GDELT_DELAY = 5.5          # GDELT allows one request per 5 s
+GDELT_DELAY = 8.0          # GDELT allows one request per 5 s; keep a margin
 GDELT_DEADLINE = 120       # hard cap (s) on one GDELT response, see _gdelt
 SLICE_TARGET = 200         # expected articles per discovery slice (API cap 250)
 DOMAIN_DELAY = 2.0         # seconds between two requests to the same domain
@@ -86,10 +86,21 @@ def _id(url: str) -> str:
 
 # ------------------------------------------------------------------ GDELT discovery
 _last_call = [0.0]
+_cooldown = [0.0]          # current throttle pause (s); 0 while GDELT answers normally
+COOLDOWN_MIN, COOLDOWN_MAX = 120, 1800
+
+
+def _throttled() -> None:
+    """GDELT refused us (429 / 'limit requests'). Stop all requests for a pause that doubles on
+    every refusal (2 -> 4 -> 8 -> 16 -> 30 min). Retrying every few seconds keeps the IP flagged."""
+    _cooldown[0] = min(max(_cooldown[0] * 2, COOLDOWN_MIN), COOLDOWN_MAX)
+    print(f"{time.strftime('%H:%M:%S')} GDELT throttled: pausing {_cooldown[0] / 60:.0f} min",
+          file=sys.stderr, flush=True)
+    time.sleep(_cooldown[0])
 
 
 def _gdelt(params: dict) -> dict | None:
-    for attempt in range(4):
+    for attempt in range(8):
         wait = GDELT_DELAY - (time.time() - _last_call[0])
         if wait > 0:
             time.sleep(wait)
@@ -109,8 +120,11 @@ def _gdelt(params: dict) -> dict | None:
             time.sleep(10 * (attempt + 1))
             continue
         if r.status_code == 429 or "limit requests" in text[:200]:
-            time.sleep(15 * (attempt + 1))
+            _throttled()
             continue
+        if _cooldown[0]:
+            print(f"{time.strftime('%H:%M:%S')} GDELT answering again", file=sys.stderr, flush=True)
+            _cooldown[0] = 0.0
         try:
             return json.loads(text)
         except ValueError:
