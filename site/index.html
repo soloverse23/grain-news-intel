@@ -10,9 +10,35 @@ p{color:#555;line-height:1.6}
 .bar{height:4px;background:#eee;margin:2rem auto;max-width:280px;overflow:hidden;border-radius:2px}
 .bar div{height:4px;width:35%;background:#1f4e79;animation:m 1.6s ease-in-out infinite}
 @keyframes m{0%{margin-left:-35%}100%{margin-left:100%}}
+.cd{display:flex;justify-content:center;gap:1.2rem;margin:2.2rem 0 .4rem}
+.cd div{min-width:3.6rem}
+.cd b{display:block;font-size:2rem;font-weight:400;color:#1f4e79;font-variant-numeric:tabular-nums}
+.cd span{font-size:.75rem;color:#888;text-transform:uppercase;letter-spacing:.08em}
+.eta{font-size:.9rem;color:#777}
 </style></head><body><main>
 <div class="title">Grain news → market decisions</div>
 <h1>Collecting new data and training the model</h1>
 <p>We are gathering new news and price data for Romania's grain trade and retraining the model. The full site will be back once this work is done.</p>
+<div class="cd" id="cd"><div><b id="d">–</b><span>days</span></div><div><b id="h">–</b><span>hours</span></div><div><b id="m">–</b><span>min</span></div><div><b id="s">–</b><span>sec</span></div></div>
+<p class="eta" id="eta">Estimated time until the site is back</p>
 <div class="bar"><div></div></div>
+<script>
+(function(){
+var end=new Date('2026-12-19T20:00:00+02:00'),
+    lo=new Date('2026-12-19T16:00:00+02:00'),hi=new Date('2026-12-20T02:00:00+02:00');
+var f={dateStyle:'medium',timeStyle:'short'};
+var eta=document.getElementById('eta');
+eta.textContent='Estimated finish: '+end.toLocaleString(undefined,f)+' (likely between '+lo.toLocaleString(undefined,f)+' and '+hi.toLocaleString(undefined,f)+'). This is an estimate and may shift.';
+function p(n){return n<10?'0'+n:''+n}
+function t(){
+  var r=Math.max(0,Math.floor((end-new Date())/1000));
+  document.getElementById('d').textContent=Math.floor(r/86400);
+  document.getElementById('h').textContent=p(Math.floor(r%86400/3600));
+  document.getElementById('m').textContent=p(Math.floor(r%3600/60));
+  document.getElementById('s').textContent=p(r%60);
+  if(r===0){eta.textContent='Almost done: the final steps are taking a little longer than estimated.';clearInterval(i)}
+}
+var i=setInterval(t,1000);t();
+})();
+</script>
 </main></body></html>
