@@ -57,7 +57,8 @@ def _why(t: str) -> str:
     return f"<details><summary>Why</summary><div>{t}</div></details>"
 
 
-def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
+def build(dataset: str | None = None, cutoff: str | None = None) -> Path:
+    """cutoff: date the replays learn up to; default follows the news period (replay.default_cutoff)."""
     if dataset:
         config.set_dataset(dataset)
     eng, sis = engine.load_engine(), engine.load_sis()
@@ -66,6 +67,8 @@ def build(dataset: str | None = None, cutoff: str = "2021-12-31") -> Path:
     f = store.read("funnel")
     fn = dict(zip(f["step"], f["n"]))
     d, pns = engine.panels(weighted=False)
+    if cutoff is None:
+        cutoff = str(replay.default_cutoff(*replay.news_period(d)).date())
     p = prices.load()
     ws = engine.WeightedSignal(d, p)
     px = prices.daily_panel(p)

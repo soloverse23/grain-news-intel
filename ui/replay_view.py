@@ -26,6 +26,13 @@ def _run(_v, dataset, dec_key, inst, cutoff, model):
                       msi_w=ws.msi(dec.freq, inst, cutoff))
 
 
+@st.cache_data(show_spinner=False, max_entries=4)
+def _cutoff(_v: str) -> pd.Timestamp:
+    """Default learn-up-to date, following the news period of the current dataset."""
+    d, _ = panels(_v)
+    return replay.default_cutoff(*replay.news_period(d))
+
+
 def _card(title: str, body: str):
     st.markdown(f"<div style='border:1px solid #d9d9d9;border-radius:4px;padding:.6rem .8rem;margin:.3rem 0 .8rem 0'>"
                 f"<div style='font-size:.72rem;color:#8a8a8a;text-transform:uppercase;letter-spacing:.05em'>"
@@ -113,8 +120,7 @@ def view():
     if lo >= hi:
         st.info("Price history too short.")
         return
-    pref = pd.Timestamp("2021-12-31")
-    default = pref if lo <= pref <= hi else lo + (hi - lo) * 0.5
+    default = min(max(_cutoff(version()), lo), hi)
     cutoff = c2.date_input("System learned up to", default.date(), min_value=lo.date(), max_value=hi.date(),
                            key="rp_cut")
     item = eng["decisions"].get((dec.key, inst))

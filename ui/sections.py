@@ -340,9 +340,10 @@ def decisions():
 
 # ------------------------------------------------------------------ 10 conclusion
 @st.cache_data(show_spinner=False, max_entries=2)
-def _effect(_v: str, dataset: str, cutoff: str = "2021-12-31"):
+def _effect(_v: str, dataset: str, cutoff: str | None = None):
     from gi import effect
-    from ui.replay_view import _run
+    from ui.replay_view import _cutoff, _run
+    cutoff = cutoff or str(_cutoff(_v).date())
     eng = engine.load_engine()
     dec = next((x for x in load_all() if x.key == "five_day"), None)
     reps = {}

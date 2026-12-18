@@ -155,6 +155,24 @@ def run(dec: Decision, instrument: str, cutoff: pd.Timestamp, d: pd.DataFrame, p
             "test": test, "reasons_exact": model_name == "Logistic regression", "series": D.index}
 
 
+PREFERRED_CUTOFF = "2021-12-31"
+
+
+def default_cutoff(start, end, pref: str = PREFERRED_CUTOFF, share: float = 0.6) -> pd.Timestamp:
+    """Learn-up-to date for replays: the preferred date if it leaves at least 35% of the news
+    period on each side, otherwise the date `share` of the way through it (month end)."""
+    a, b = pd.Timestamp(start), pd.Timestamp(end)
+    p = pd.Timestamp(pref)
+    if a + (b - a) * 0.35 <= p <= b - (b - a) * 0.35:
+        return p
+    return ((a + (b - a) * share) + pd.offsets.MonthEnd(0)).normalize()
+
+
+def news_period(d: pd.DataFrame) -> tuple[pd.Timestamp, pd.Timestamp]:
+    t = pd.to_datetime(d["date"])
+    return t.min(), t.max()
+
+
 def verdict(r: dict) -> str:
     t = r["test"]
     if not np.isfinite(t.get("p_value", np.nan)):
